@@ -54,6 +54,12 @@ Every active milestone is broken into **small, single-PR, zero-ambiguity sub-bri
 | **10a** | [`10a-creative-studio-focal-safe-zones-and-pro-mode.md`](10a-creative-studio-focal-safe-zones-and-pro-mode.md) | **Creative Studio & Recognizer (1/3):** Dual-mode `/creatives` studio (Simple focal-point + safe-zone live previews + 3-variant auto-crop to R2 vs Pro separate Desktop/Tablet/Mobile uploads), `PlacementFormat::TabletHero`, compiler `img.t` | **Done** | 09p | Parallel with **10c** |
 | **10b** | [`10b-container-query-responsive-sdk-and-safe-areas.md`](10b-container-query-responsive-sdk-and-safe-areas.md) | **Creative Studio & Recognizer (2/3):** 3-tier `@container` / slot-width responsive SDK (mobile `< 480`, tablet `480–899`, desktop `>= 900` + ultrawide `max-height`), `env(safe-area-inset-*)` phone safe areas, `aspect_for_format` `"t"` | **Done** | 10a | — |
 | **10c** | [`10c-smart-auto-page-recognizer-picker.md`](10c-smart-auto-page-recognizer-picker.md) | **Creative Studio & Recognizer (3/3):** Merchant-only `?sc_picker=1` v2: automatic CMS/platform & page-type detection, Top-5 DOM slot recommendation engine, live in-page aspect preview, 1-click Copy (0 B shopper bundle impact) | **Done** | 09f | Parallel with **10a**, **10b** |
+| **11a** | [`11a-advisor-and-autopilot-dashboard-ui.md`](11a-advisor-and-autopilot-dashboard-ui.md) | **Product Completion (1/6):** Grounded Advisor Q&A page (`/advisor`) & Autopilot Control Center (`/autopilot`: autonomy level, daily cap, AI budget, activity feed, Approve & Undo via `ActionLayer`) | **Ready** | 08b, 09a | Parallel with **11b**, **11c**, **11d**, **11f** |
+| **11b** | [`11b-verified-billing-spend-and-roas-clickhouse.md`](11b-verified-billing-spend-and-roas-clickhouse.md) | **Product Completion (2/6):** ClickHouse `0006_billing_spend_daily.sql` (`ReplacingMergeTree`), billing worker spend/credit sync, real `spend_minor`/`cpm_minor`/`cpc_minor`/`cpa_minor` & honest `roas` in `metrics.yaml` | **Ready** | 09i | Parallel with **11a**, **11c–11f** |
+| **11c** | [`11c-phase2-country-targeting-and-valkey-spend-sync.md`](11c-phase2-country-targeting-and-valkey-spend-sync.md) | **Product Completion (3/6):** Phase 2 live decision `CF-IPCountry` targeting (`sc-decision`), optional `VALKEY_URL` campaign spend sync (`sc-workers`), unlock `country` targeting on `/campaigns/{id}/line-items` | **Ready** | 07a, 09f | Parallel with **11a**, **11b**, **11d–11f** |
+| **11d** | [`11d-client-headless-signals-and-all-11-shoptet-e2e.md`](11d-client-headless-signals-and-all-11-shoptet-e2e.md) | **Product Completion (4/6):** `01d` additive `client_signals` bitmask (`HEADLESS_SIGNAL`) across `sc-core`, `sc-collector`, and `sdk` (within `22,528 B` gz budget) + Playwright E2E across all 11 Shoptet 3rd-gen templates | **Ready** | 10b | Parallel with **11a–11c**, **11e**, **11f** |
+| **11e** | [`11e-onboarding-seasonal-calendar-legal-and-help.md`](11e-onboarding-seasonal-calendar-legal-and-help.md) | **Product Completion (5/6):** CZ/SK seasonal campaign calendar (`Europe/Prague`), public `/legal/{privacy,terms,dpa}`, localized `/help` + shop-link support form, onboarding checklist & platform connect shortcuts | **Ready** | 11a | Parallel with **11b–11d**, **11f** |
+| **11f** | [`11f-deploy-preflight-live-smoke-and-launch-checklist.md`](11f-deploy-preflight-live-smoke-and-launch-checklist.md) | **Product Completion (6/6):** `deploy/scripts/preflight.sh`, `deploy/scripts/smoke-live.sh`, `make preflight` + CI `deploy-lint` job, and consolidated `docs/launch-checklist.md` (staging, prod, Feb 1, 2027 Shoptet intake) | **Ready** | 09j, 09r | Parallel with **11a–11e** |
 | 04 | [`04-shoptet-connector.md`](04-shoptet-connector.md) | Milestone reference for Shoptet connector (split into `04a`–`04b`, `04d` merged + `04e`–`04g`) | Split (`04d`–`04g`) | 04b | — |
 | 05 | [`05-custom-reports-sponsors.md`](05-custom-reports-sponsors.md) | Milestone reference for custom reports, sponsors, SIVT & billing (split into `05a`–`05d`) | Split (`05a`–`05d`) | 03e | — |
 | 06 | [`06-more-formats-shopify-web-embed.md`](06-more-formats-shopify-web-embed.md) | Milestone reference for remaining 5 formats + Web-embed + Shopify (split into `06a`–`06c`) | Split (`06a`–`06c`) | 04c, 04g | — |
@@ -63,11 +69,11 @@ Every active milestone is broken into **small, single-PR, zero-ambiguity sub-bri
 
 ## Migration numbering & deferred post-v1 items
 
-- **Postgres migration sequence (`crates/db/migrations/`):** `0001`–`0018` are merged on `main` (`09a` = `0017_harden_session_resolver.sql`, `09r` = `0018_products_sku_code.sql`).
-- **ClickHouse migration sequence (`crates/analytics/migrations/`):** `0001`–`0005` are merged on `main` (`09i` = `0005_agg_hourly_merge_safe.sql`).
-- **Deferred post-Shoptet v1 items (recorded CTO decisions):**
-  - **`04c` (Shopify & Web-Embed catalog shield):** deferred until after Shoptet v1 ships (Step 6 per `docs/ARCHITECTURE.md` §15).
-  - **`01d` (`HEADLESS_SIGNAL` wire transmission):** `IncomingEvent` stays frozen at 31 fields for v1 launch; client automation signals will be added post-v1 as an additive `#[serde(default)]` integer bitmask field (never via custom HTTP headers, which `sendBeacon` cannot send and `fetch` would preflight).
+- **Postgres migration sequence (`crates/db/migrations/`):** `0001`–`0023` are merged on `main` (`0019_merchant_subscriptions.sql` through `0023_stripe_webhook_events.sql`). Wave 11 adds no Postgres migrations.
+- **ClickHouse migration sequence (`crates/analytics/migrations/`):** `0001`–`0005` are merged on `main` (`09i` = `0005_agg_hourly_merge_safe.sql`); `11b` adds `0006_billing_spend_daily.sql`.
+- **Deferred items resolved in Wave 11:**
+  - **`01d` (`HEADLESS_SIGNAL` wire transmission):** now specified in **`11d`** as an additive `#[serde(default)] pub client_signals: u32` bitmask on `IncomingEvent` (never via custom HTTP headers, which `sendBeacon` cannot send and `fetch` would preflight).
+  - **`04c` (Shopify & Web-Embed catalog shield):** implemented in code (`#32`, `09k`–`09l`); Shopify App Store rollout follows Shoptet v1 live launch.
 
 ## How to run these with a fast / smaller AI (e.g. Haiku 5.5)
 
@@ -78,6 +84,7 @@ Every active milestone is broken into **small, single-PR, zero-ambiguity sub-bri
    - **Shoptet Marketplace Readiness (before Feb 1, 2027 submission):** `09p` (`sc-storage` EU R2 CDN for `/m/*`, `/s/*`, `/v/*`, after `09c`/`09e`) → `09q` (boot-config `/api/template-include` OpenAPI contract, after `09d`/`09f`/`09p`) → `09r` (`0018_`, `Shoptet-Access-Token`, HMAC-SHA1, `sendPayload: "full"` + `stock:movement`/`stock:massMovement`, `/api/products/snapshot`).
    - **Wave 09 Phase 2 (post-launch behind env-var gates):** `09k` (after `09c`) → `09l`, and `09m` (anytime in parallel).
    - **Wave 10 (Creative Studio, Responsive SDK & Smart Picker — merged):** `10a` (after `09p`) → `10b`, and `10c` (after `09f`, in parallel).
+   - **Wave 11 (Product Completion & Go-Live — Ready):** run `11a`, `11b` (CH `0006_`), `11c`, `11d`, and `11f` in parallel; run `11e` right after `11a` (shares `base.html` and `crates/api/src/lib.rs`).
 3. **Paste everything below `---`** from the sub-brief into the implementing AI.
 4. **Require every verification command to pass** before opening the PR (`npm test`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny --all-features check`).
 5. **Audit the PR in 2 minutes using the Orchestrator Review Checklist** at the bottom of the brief before merging.
