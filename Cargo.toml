@@ -31,7 +31,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 anyhow = "1"
 arrow = { version = "60", default-features = false, features = ["prettyprint"] }
 async-nats = "0.53"
