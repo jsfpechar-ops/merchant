@@ -4,7 +4,7 @@
 //! it lives here once: a signature comparison that is not constant time is a timing oracle, and a
 //! hand-rolled hex decoder is a second place to get that wrong.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 

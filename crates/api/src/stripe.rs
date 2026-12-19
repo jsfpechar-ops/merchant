@@ -1,5 +1,5 @@
 use anyhow::Context;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sc_core::TenantId;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
