@@ -51,7 +51,7 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio", "trace", "metrics", "logs"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 proptest = "1"
-quick-xml = "0.41"
+quick-xml = "0.42"
 # Pinned to 0.32: redis 1.x unconditionally depends on xxhash-rust (BSL-1.0), which deny.toml does not allow.
 redis = { version = "0.32", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
