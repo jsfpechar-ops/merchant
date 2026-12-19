@@ -36,7 +36,7 @@ anyhow = "1"
 arrow = { version = "60", default-features = false, features = ["prettyprint"] }
 async-nats = "0.53"
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 askama = "0.16"
 axum = { version = "0.8", features = ["multipart"] }
 bytes = "1"
