@@ -7,7 +7,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sc_core::money::{currency_decimals, parse_decimal_to_minor};
 use serde::{Deserialize, Deserializer};
 use sha2::Sha256;

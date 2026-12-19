@@ -7,7 +7,7 @@
 
 use anyhow::Context;
 use chrono::{DateTime, NaiveDate, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sc_core::TenantId;
 use sha2::Sha256;
 use sqlx::PgPool;
@@ -67,7 +67,7 @@ pub fn hash_ip_entry(key: &[u8; 32], entry: &str) -> anyhow::Result<String> {
     if address.is_empty() {
         anyhow::bail!("an address entry cannot be empty");
     }
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
         .context("build the HMAC-SHA256 digest for an address entry")?;
     mac.update(address.as_bytes());
     Ok(encode_hex(&mac.finalize().into_bytes()))

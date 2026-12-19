@@ -90,23 +90,16 @@ pub struct ShoptetItem {
     pub currency: String,
 }
 
-fn lowercase_tag(raw: &[u8]) -> String {
-    let name = String::from_utf8_lossy(raw).to_ascii_lowercase();
+fn lowercase_tag(raw: &str) -> String {
+    let name = raw.to_ascii_lowercase();
     match name.rsplit_once(':') {
         Some((_, local)) => local.to_string(),
         None => name,
     }
 }
 
-fn push_decoded(target: &mut String, decoded: Option<&str>) {
-    if let Some(text) = decoded {
-        target.push_str(text);
-    }
-}
-
 /// Resolves the five predefined XML entities and numeric character references.
-fn resolve_reference(name: Option<&str>) -> Option<char> {
-    let name = name?;
+fn resolve_reference(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
         "lt" => Some('<'),
@@ -168,26 +161,26 @@ pub fn parse_item(fragment: &[u8], currency: &str) -> anyhow::Result<Option<Shop
                 }
             }
             Ok(Event::Text(text)) if depth == 2 => {
-                push_decoded(&mut value, text.decode().ok().as_deref());
+                value.push_str(&text.xml10_content());
             }
             Ok(Event::Text(text)) if depth == 3 && stock_nested(&parent_tag) => {
-                push_decoded(&mut nested_value, text.decode().ok().as_deref());
+                nested_value.push_str(&text.xml10_content());
             }
             Ok(Event::GeneralRef(reference)) if depth == 2 => {
-                if let Some(character) = resolve_reference(reference.decode().ok().as_deref()) {
+                if let Some(character) = resolve_reference(&reference.xml10_content()) {
                     value.push(character);
                 }
             }
             Ok(Event::GeneralRef(reference)) if depth == 3 && stock_nested(&parent_tag) => {
-                if let Some(character) = resolve_reference(reference.decode().ok().as_deref()) {
+                if let Some(character) = resolve_reference(&reference.xml10_content()) {
                     nested_value.push(character);
                 }
             }
             Ok(Event::CData(text)) if depth == 2 => {
-                push_decoded(&mut value, text.decode().ok().as_deref());
+                value.push_str(&text.xml10_content());
             }
             Ok(Event::CData(text)) if depth == 3 && stock_nested(&parent_tag) => {
-                push_decoded(&mut nested_value, text.decode().ok().as_deref());
+                nested_value.push_str(&text.xml10_content());
             }
             Ok(Event::End(_)) => {
                 if depth == 3 {

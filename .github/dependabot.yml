@@ -4,7 +4,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Pinned to 0.32 in Cargo.toml: redis 1.x unconditionally pulls in xxhash-rust (BSL-1.0),
+      # which deny.toml does not allow.
+      - dependency-name: "redis"
+        versions: [">= 1.0.0"]
     groups:
+      rustcrypto-digest:
+        patterns:
+          - "hmac"
+          - "sha1"
+          - "sha2"
       cargo-minor-patch:
         patterns:
           - "*"

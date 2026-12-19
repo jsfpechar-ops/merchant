@@ -7,7 +7,7 @@
 //! hex in `Shoptet-Webhook-Signature`. Brief `09r` moved the connector onto that native scheme; the
 //! 64-character HMAC-SHA256 branch survives only so existing local harnesses keep working.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sha1::Sha1;

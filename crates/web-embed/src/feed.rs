@@ -180,16 +180,15 @@ pub struct FeedItem {
     pub in_stock: bool,
 }
 
-fn local_name(raw: &[u8]) -> String {
-    let name = String::from_utf8_lossy(raw).to_ascii_lowercase();
+fn local_name(raw: &str) -> String {
+    let name = raw.to_ascii_lowercase();
     match name.rsplit_once(':') {
         Some((_, local)) => local.to_string(),
         None => name,
     }
 }
 
-fn resolve_reference(name: Option<&str>) -> Option<char> {
-    let name = name?;
+fn resolve_reference(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
         "lt" => Some('<'),
@@ -230,19 +229,15 @@ pub fn parse_item(fragment: &[u8]) -> anyhow::Result<Option<FeedItem>> {
                 value.clear();
             }
             Ok(Event::Text(text)) => {
-                if let Ok(decoded) = text.decode() {
-                    value.push_str(&decoded);
-                }
+                value.push_str(&text.xml10_content());
             }
             Ok(Event::GeneralRef(reference)) => {
-                if let Some(character) = resolve_reference(reference.decode().ok().as_deref()) {
+                if let Some(character) = resolve_reference(&reference.xml10_content()) {
                     value.push(character);
                 }
             }
             Ok(Event::CData(text)) => {
-                if let Ok(decoded) = text.decode() {
-                    value.push_str(&decoded);
-                }
+                value.push_str(&text.xml10_content());
             }
             Ok(Event::End(_)) => {
                 let parsed = std::mem::take(&mut value);
