@@ -16,8 +16,8 @@ The rules for writing code are in [`AGENTS.md`](AGENTS.md).
 | [`docs/RUNTIME-PROTOCOL.md`](docs/RUNTIME-PROTOCOL.md) | How the shop page, CDN and our servers talk; every state machine and timeout |
 | [`docs/AGENTIC.md`](docs/AGENTIC.md) | Autopilot, Advisor, MCP server, creative pipeline |
 | [`docs/PLAN.md`](docs/PLAN.md) | Business plan, gaps, phases, Shoptet/Shopify requirements |
-| [`docs/prompts/`](docs/prompts/README.md) | Ready copy-paste implementation briefs for every build phase (`00` through `08`) |
-| [`docs/outreach/MESSAGES.md`](docs/outreach/MESSAGES.md) | Drafts for Shoptet and Shopify |
+| [`docs/prompts/`](docs/prompts/README.md) | Ready copy-paste implementation briefs for every build phase (`00` through `10c`) |
+| [`docs/shoptet-review.md`](docs/shoptet-review.md) | Shoptet add-on review readiness: API calls, delivery, page injection, pricing & privacy guarantees |
 
 ## Layout (Architecture v2 Foundation)
 
@@ -38,6 +38,7 @@ The rules for writing code are in [`AGENTS.md`](AGENTS.md).
 | `crates/autopilot` | Bandits, anomaly/fatigue detection, holdout auto-rollback and offline IPS replay (`sc-replay-ips`) |
 | `crates/mcp` | MCP server (`rmcp` Streamable HTTP, MCP 2026-07-28, OAuth 2.1 scopes), read tools plus confirmed writes |
 | `crates/storage` | R2 / local object storage for banners (`m/`) and published setups (`s/`, `v/`), pure-Rust SigV4 signing |
+| `sdk/`, `shopify-extension/`, `wordpress-plugin/` | Storefront `sc.js` SDK (unminified), Shopify Theme App Extension, WordPress/WooCommerce plugin |
 | `deploy/dev/`, `deploy/grafana/` | Docker Compose dev stack (Postgres 17, ClickHouse, NATS JetStream, Grafana LGTM) + pipeline dashboard & SLO alerts |
 | `bench/collector-load/` | Synthetic load generator and deduplication verifier (`bench/legacy-sqlite/` archives v1 SQLite benchmarks) |
 
@@ -53,7 +54,7 @@ make load-test   # sends 10,000 events (5% duplicated) to POST /v1/e
 
 ## Status
 
-Build-order milestones `01`–`08` and the Wave `09` launch-hardening briefs are merged; see [`docs/prompts/README.md`](docs/prompts/README.md) for the per-brief status table.
+Build-order milestones `01`–`08`, Wave `09`, and Wave `10` are merged; see [`docs/prompts/README.md`](docs/prompts/README.md) for the per-brief status table.
 
 - [x] Step 1 — Foundation v2: multi-crate workspace, Postgres RLS & ClickHouse schemas, `collector` → NATS → `event-sink` → ClickHouse + Parquet archive, OTel + Grafana dashboards/alerts, CI integration test, load generator
 - [x] Step 2 — Storefront SDK v1 (`sc.js`, viewability, consent waterfall, GA4 bridge, kill switch)
@@ -63,7 +64,8 @@ Build-order milestones `01`–`08` and the Wave `09` launch-hardening briefs are
 - [x] Step 6 — More formats, Shopify connector, web-embed
 - [x] Step 7 — Stage 2 IaC, containers, release pipeline, runbooks; `sc-decision` + Valkey (deferred from v1 default deploy)
 - [x] Step 8 — Agentic layer: action layer, policy engine, Autopilot, Advisor, MCP server
-- [x] Wave 09 — Launch hardening & lean v1 cut (`09a`–`09j`: auth/RBAC/CSRF, collector & event-sink hardening, analytics/billing, Ansible env allowlists, lean deploy)
+- [x] Wave 09 — Launch hardening, Shoptet Marketplace readiness & gated Phase 2 (`09a`–`09r`: auth/RBAC/CSRF, collector & event-sink hardening, analytics/billing, EU R2 CDN, Shoptet native API/webhooks/snapshot, Shopify/MCP env-gated hardening, lean deploy)
+- [x] Wave 10 — Creative Studio & Recognizer (`10a`–`10c`: Dual-Mode focal-point/Pro creative studio, 3-tier `@container` responsive SDK with phone safe areas, Smart Auto-Page Recognizer `?sc_picker=1` v2, plus WordPress/WooCommerce plugin)
 
 ## Production topology (lean v1)
 
