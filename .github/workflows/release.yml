@@ -146,14 +146,14 @@ jobs:
           cosign attest --type spdxjson --predicate "sbom-${SERVICE}.spdx.json" "${REF}"
 
       - name: Attach SLSA build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.meta.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
       - name: Upload the SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sbom-${{ matrix.service }}
           path: sbom-${{ matrix.service }}.spdx.json
@@ -169,7 +169,7 @@ jobs:
           printf '%s=%s\n' "$SERVICE" "$DIGEST" > "digests/${SERVICE}.txt"
 
       - name: Upload the digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: image-digest-${{ matrix.service }}
           path: digests/${{ matrix.service }}.txt
@@ -190,7 +190,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download the image digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: image-digest-*
           path: ${{ runner.temp }}/digests
@@ -292,7 +292,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download the image digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: image-digest-*
           path: ${{ runner.temp }}/digests
