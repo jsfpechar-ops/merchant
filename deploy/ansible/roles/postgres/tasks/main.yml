@@ -1,0 +1,187 @@
+---
+- name: Fetch the PostgreSQL Global Development Group signing key
+  ansible.builtin.get_url:
+    url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    dest: /usr/share/keyrings/postgresql.asc
+    mode: "0644"
+
+- name: Add the PGDG apt repository for PostgreSQL 17
+  ansible.builtin.deb822_repository:
+    name: pgdg
+    types: [deb]
+    uris: https://apt.postgresql.org/pub/repos/apt
+    suites: "{{ ansible_distribution_release }}-pgdg"
+    components: [main]
+    signed_by: /usr/share/keyrings/postgresql.asc
+
+- name: Install PostgreSQL 17 and pgBackRest
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ postgres_version }}"
+      - pgbackrest
+    state: present
+    update_cache: true
+
+- name: Mount the data volume
+  ansible.posix.mount:
+    path: "{{ postgres_data_mount }}"
+    src: "{{ sc_data_device }}"
+    fstype: ext4
+    opts: defaults,nofail
+    state: mounted
+
+- name: Stat the package-default cluster
+  ansible.builtin.stat:
+    path: "/etc/postgresql/{{ postgres_version }}/main/postgresql.conf"
+  register: postgres_default_cluster
+
+- name: Stat the cluster on the data volume
+  ansible.builtin.stat:
+    path: "{{ postgres_data_dir }}/PG_VERSION"
+  register: postgres_volume_cluster
+
+- name: Drop the package-default cluster before moving data to the volume
+  ansible.builtin.command: "pg_dropcluster --stop {{ postgres_version }} main"
+  changed_when: true
+  when: postgres_default_cluster.stat.exists and not postgres_volume_cluster.stat.exists
+
+- name: Create the PostgreSQL cluster on the data volume
+  ansible.builtin.command: "pg_createcluster {{ postgres_version }} main -d {{ postgres_data_dir }}"
+  args:
+    creates: "/etc/postgresql/{{ postgres_version }}/main/postgresql.conf"
+
+- name: Set PostgreSQL configuration for this role
+  ansible.builtin.blockinfile:
+    path: "/etc/postgresql/{{ postgres_version }}/main/postgresql.conf"
+    marker: "# {mark} ANSIBLE MANAGED: sc settings"
+    block: "{{ lookup('ansible.builtin.template', 'postgresql-sc.conf.j2') }}"
+  notify: Restart postgres
+
+- name: Allow only SCRAM logins from the private network
+  ansible.builtin.blockinfile:
+    path: "/etc/postgresql/{{ postgres_version }}/main/pg_hba.conf"
+    marker: "# {mark} ANSIBLE MANAGED: sc access"
+    insertbefore: "^local\\s+all\\s+postgres"
+    block: "{{ lookup('ansible.builtin.template', 'pg_hba-sc.conf.j2') }}"
+  notify: Restart postgres
+
+- name: Allow PostgreSQL traffic from the private network only
+  community.general.ufw:
+    rule: allow
+    src: "{{ sc_private_network_cidr }}"
+    port: "5432"
+    proto: tcp
+    direction: in
+
+- name: Create pgBackRest directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0750"
+  loop:
+    - /etc/pgbackrest
+    - /var/log/pgbackrest
+    - /var/spool/pgbackrest
+    - /var/lib/pgbackrest
+
+- name: Render pgBackRest configuration with R2 repository
+  ansible.builtin.template:
+    src: pgbackrest.conf.j2
+    dest: /etc/pgbackrest/pgbackrest.conf
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  no_log: true
+
+- name: Start PostgreSQL
+  ansible.builtin.systemd:
+    name: "{{ postgres_service }}"
+    enabled: true
+    state: started
+
+- name: Create the replication role and application role on the primary
+  when: postgres_role == 'primary'
+  become: true
+  become_user: postgres
+  block:
+    - name: Ensure the streaming replication role exists
+      community.postgresql.postgresql_user:
+        name: sc_replicator
+        password: "{{ pg_replication_password }}"
+        role_attr_flags: REPLICATION,LOGIN
+      no_log: true
+
+    - name: Ensure the migration/owner role exists with RLS bypass for SECURITY DEFINER functions
+      community.postgresql.postgresql_user:
+        name: sc_owner
+        password: "{{ pg_owner_password }}"
+        role_attr_flags: LOGIN,NOSUPERUSER,BYPASSRLS,NOCREATEDB,NOCREATEROLE
+      no_log: true
+
+    - name: Ensure the application runtime role exists without superuser or RLS bypass
+      community.postgresql.postgresql_user:
+        name: sc_app
+        password: "{{ pg_app_password }}"
+        role_attr_flags: LOGIN,NOSUPERUSER,NOBYPASSRLS,NOCREATEDB,NOCREATEROLE
+      no_log: true
+
+    - name: Ensure the merchant database exists and is owned by the migration/owner role
+      community.postgresql.postgresql_db:
+        name: merchant
+        owner: sc_owner
+
+    - name: Grant the runtime role connect and temporary-table privileges on the database
+      community.postgresql.postgresql_privs:
+        database: merchant
+        role: sc_app
+        type: database
+        privs: CONNECT,TEMPORARY
+        state: present
+
+- name: Apply archive_mode before creating the pgBackRest stanza
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the pgBackRest stanza on the primary
+  when: postgres_role == 'primary'
+  become: true
+  become_user: postgres
+  ansible.builtin.command: "pgbackrest --stanza={{ postgres_stanza }} stanza-create"
+  changed_when: false
+
+- name: Seed the streaming replica from the primary
+  when: postgres_role == 'standby'
+  ansible.builtin.shell: |
+    set -euo pipefail
+    systemctl stop {{ postgres_service }}
+    find {{ postgres_data_dir }} -mindepth 1 -delete
+    pg_basebackup -h {{ postgres_primary_ip }} -p 5432 -U sc_replicator -D {{ postgres_data_dir }} -R -X stream
+    chown -R postgres:postgres {{ postgres_data_dir }}
+    chmod 0700 {{ postgres_data_dir }}
+    systemctl start {{ postgres_service }}
+  args:
+    executable: /bin/bash
+    creates: "{{ postgres_data_dir }}/standby.signal"
+  environment:
+    PGPASSWORD: "{{ pg_replication_password }}"
+  no_log: true
+
+- name: Schedule nightly full backup and daily repository check
+  when: postgres_role == 'primary'
+  ansible.builtin.cron:
+    name: "{{ item.name }}"
+    cron_file: sc-pgbackrest
+    user: postgres
+    minute: "{{ item.minute }}"
+    hour: "{{ item.hour }}"
+    job: "{{ item.job }}"
+  loop:
+    - name: pgbackrest-full
+      minute: "30"
+      hour: "2"
+      job: "pgbackrest --stanza={{ postgres_stanza }} --type=full backup"
+    - name: pgbackrest-check
+      minute: "15"
+      hour: "4"
+      job: "pgbackrest --stanza={{ postgres_stanza }} check"

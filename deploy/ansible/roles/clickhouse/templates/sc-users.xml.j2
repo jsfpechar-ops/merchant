@@ -1,0 +1,36 @@
+<!-- Managed by Ansible (roles/clickhouse). Passwords are stored as SHA-256 hashes; plaintext never lands on disk. -->
+<clickhouse>
+    <users>
+        <sc_app>
+            <password_sha256_hex>{{ ch_app_password | hash('sha256') }}</password_sha256_hex>
+            <networks>
+                <ip>{{ sc_private_network_cidr }}</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>0</access_management>
+        </sc_app>
+        <!-- Dedicated migration identity for the pre-rollout schema gate (P0-03). Kept separate
+             from sc_app so the migrate credential can be restricted and rotated independently of
+             the runtime credential; fine-grained DDL grants are tracked in P1-10. -->
+        <sc_migrate>
+            <password_sha256_hex>{{ ch_migration_password | hash('sha256') }}</password_sha256_hex>
+            <networks>
+                <ip>{{ sc_private_network_cidr }}</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>0</access_management>
+        </sc_migrate>
+        <sc_backup>
+            <password_sha256_hex>{{ ch_backup_password | hash('sha256') }}</password_sha256_hex>
+            <networks>
+                <ip>127.0.0.1</ip>
+                <ip>{{ private_ip }}</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>0</access_management>
+        </sc_backup>
+    </users>
+</clickhouse>

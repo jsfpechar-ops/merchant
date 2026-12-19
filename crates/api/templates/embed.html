@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Install &amp; Embed &middot; merchant{% endblock %}
+{% block content %}
+<h1>Install &amp; Embed</h1>
+<p class="hint">Copy-paste integration for shop <strong>{{ shop_id }}</strong>. Every placeholder reserves its desktop aspect ratio before the creative loads, keeping CLS at 0.00.</p>
+<p class="actions"><a class="button secondary" href="/placements?shop_id={{ shop_id }}">Back to Placements</a></p>
+
+<div class="card">
+  <h2>1. One-time footer snippet &middot; HTML / PHP / any CMS</h2>
+  <p>Paste this once before the closing <code>&lt;/body&gt;</code> tag on every storefront page.</p>
+  <pre><code>{{ script_snippet }}</code></pre>
+  <p class="actions"><button type="button" class="secondary" data-sc-copy="{{ script_snippet }}">Copy footer snippet</button></p>
+  <p class="hint">Setup: <code>GET {{ setup_url }}</code><br>Version check: <code>GET {{ version_url }}</code></p>
+</div>
+
+<div class="card">
+  <h2>2. Per-slot HTML placeholders</h2>
+  {% if placements.is_empty() %}
+  <p class="hint">No active placement yet. Create one under <a href="/placements?shop_id={{ shop_id }}">Placements</a> and publish.</p>
+  {% else %}
+  {% for placement in placements %}
+  <h3>{{ placement.slot_name }} &middot; {{ placement.format }}</h3>
+  <p class="hint">Placement {{ placement.id }} &middot; desktop aspect {{ placement.aspect }} &middot; page types {{ placement.page_types }}</p>
+  <pre><code>{{ placement.html_snippet }}</code></pre>
+  <p class="actions"><button type="button" class="secondary" data-sc-copy="{{ placement.html_snippet }}">Copy HTML for {{ placement.slot_name }}</button></p>
+  {% endfor %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>3. WordPress / WooCommerce</h2>
+  <p>Install the plugin from <code>wordpress-plugin/merchant/</code>, then enter these values under <strong>Settings &rarr; Merchant</strong>. The plugin injects the footer snippet automatically; do not paste it a second time.</p>
+  <table>
+    <tbody>
+      <tr><th>Shop ID</th><td>{{ shop_id }}</td></tr>
+      <tr><th>CDN Base URL</th><td>{{ cdn_base }}</td></tr>
+      <tr><th>Collector URL</th><td>{{ collector_url }}</td></tr>
+    </tbody>
+  </table>
+  <ol>
+    <li>In WordPress Admin, open <strong>Plugins &rarr; Add New &rarr; Upload Plugin</strong>, upload the plugin ZIP, and activate it.</li>
+    <li>Edit a page or product template and add the <strong>Merchant Banner</strong> Gutenberg block.</li>
+    <li>Choose the slot name and desktop aspect below. For classic themes, Elementor, Divi, or WooCommerce hooks, paste the matching shortcode instead.</li>
+  </ol>
+  {% for placement in placements %}
+  <h3>{{ placement.slot_name }} &middot; {{ placement.aspect }}</h3>
+  <pre><code>{{ placement.shortcode }}</code></pre>
+  <p class="actions"><button type="button" class="secondary" data-sc-copy="{{ placement.shortcode }}">Copy shortcode for {{ placement.slot_name }}</button></p>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2>4. PHP / custom backend</h2>
+  <p>Read the published setup directly from the CDN; the storefront does not depend on the control plane.</p>
+  <pre><code>{{ setup_curl_snippet }}</code></pre>
+  <p class="actions"><button type="button" class="secondary" data-sc-copy="{{ setup_curl_snippet }}">Copy setup curl</button></p>
+  <p>For verified order attribution, send a server-to-server <code>POST {{ orders_url }}</code>. Define <code>$orderId</code>, <code>$revenueMinor</code>, <code>$skuIds</code>, and the secret server-side environment variable <code>$secret</code>. The payload contains only the order number, integer minor-unit total, currency, and SKU IDs&mdash;zero customer PII.</p>
+  <pre><code>{{ php_order_snippet }}</code></pre>
+  <p class="actions"><button type="button" class="secondary" data-sc-copy="{{ php_order_snippet }}">Copy PHP order example</button></p>
+</div>
+
+<div class="card">
+  <h2>5. No-HTML visual picker</h2>
+  {% if !picker_url.is_empty() %}
+  <p>Open <a href="{{ picker_url }}">{{ picker_url }}</a> while signed in as the shop owner. Click a page element, copy its CSS selector, and save that selector as the placement anchor. No <code>&lt;div&gt;</code> tags are needed.</p>
+  <pre><code>{{ picker_url }}</code></pre>
+  <p class="actions"><button type="button" class="secondary" data-sc-copy="{{ picker_url }}">Copy picker URL</button></p>
+  {% else %}
+  <p class="hint">Register a valid shop domain before using the visual picker.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>6. Google Tag Manager (optional)</h2>
+  <p class="hint">If you already run GTM, import the merchant Community Template instead of pasting the loader. It reads Google Consent Mode v2 before it enables any personal identifier.</p>
+  <ol>
+    <li>Tag Manager &rarr; Templates &rarr; Tag templates &rarr; <strong>New</strong> &rarr; import the template file from our SDK package.</li>
+    <li>Tags &rarr; New &rarr; <strong>merchant</strong> &rarr; enter shop ID <strong>{{ shop_id }}</strong>.</li>
+    <li>Trigger: <strong>All Pages</strong>, once per page.</li>
+  </ol>
+</div>
+
+<script>
+(function () {
+  const buttons = document.querySelectorAll("button[data-sc-copy]");
+  buttons.forEach(function (button) {
+    button.addEventListener("click", async function () {
+      const text = button.getAttribute("data-sc-copy") || "";
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = "Copied";
+      } catch (error) {
+        button.textContent = "Copy failed; select the code manually";
+      }
+    });
+  });
+}());
+</script>
+{% endblock %}

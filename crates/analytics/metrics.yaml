@@ -1,0 +1,245 @@
+# Versioned semantic layer (docs/ARCHITECTURE.md §7).
+# Every metric and dimension is addressed by id; raw SQL never reaches a customer.
+# Add ids or columns only at the end — never rename or remove inside version 1.
+# Columns inside aggregate expressions are table-qualified (e.g. `agg_hourly.renders`)
+# because ClickHouse resolves SELECT aliases inside sibling SELECT expressions, which
+# would otherwise turn `sum(renders)` into `sum(sum(renders))` (Code 184 ILLEGAL_AGGREGATION).
+version: 1
+
+metrics:
+  - id: renders
+    label: Renders
+    format: integer
+    description: Creatives rendered into a placement.
+    agg_hourly_expr: "sum(agg_hourly.renders)"
+    events_expr: "countIf(event_type = 'render')"
+
+  - id: viewables
+    label: Viewable impressions
+    format: integer
+    description: Renders that met the MRC viewability standard.
+    agg_hourly_expr: "sum(agg_hourly.viewables)"
+    events_expr: "countIf(event_type = 'viewable')"
+
+  - id: viewability_pct
+    label: Viewability %
+    format: percent
+    description: Viewable impressions as a share of renders.
+    agg_hourly_expr: "if(sum(agg_hourly.renders) = 0, 0.0, 100.0 * sum(agg_hourly.viewables) / sum(agg_hourly.renders))"
+    events_expr: "if(countIf(event_type = 'render') = 0, 0.0, 100.0 * countIf(event_type = 'viewable') / countIf(event_type = 'render'))"
+
+  - id: clicks
+    label: Clicks
+    format: integer
+    description: Billable clicks.
+    agg_hourly_expr: "sum(agg_hourly.clicks)"
+    events_expr: "countIf(event_type = 'click')"
+
+  - id: ctr_pct
+    label: CTR %
+    format: percent
+    description: Clicks as a share of viewable impressions.
+    agg_hourly_expr: "if(sum(agg_hourly.viewables) = 0, 0.0, 100.0 * sum(agg_hourly.clicks) / sum(agg_hourly.viewables))"
+    events_expr: "if(countIf(event_type = 'viewable') = 0, 0.0, 100.0 * countIf(event_type = 'click') / countIf(event_type = 'viewable'))"
+
+  - id: add_to_carts
+    label: Add to carts
+    format: integer
+    description: Add-to-cart actions attributed to a placement.
+    agg_hourly_expr: "sum(agg_hourly.add_to_carts)"
+    events_expr: "countIf(event_type = 'add_to_cart')"
+
+  - id: atc_rate_pct
+    label: Add-to-cart rate %
+    format: percent
+    description: Add-to-cart actions as a share of clicks.
+    agg_hourly_expr: "if(sum(agg_hourly.clicks) = 0, 0.0, 100.0 * sum(agg_hourly.add_to_carts) / sum(agg_hourly.clicks))"
+    events_expr: "if(countIf(event_type = 'click') = 0, 0.0, 100.0 * countIf(event_type = 'add_to_cart') / countIf(event_type = 'click'))"
+
+  - id: requests
+    label: Requests
+    format: integer
+    description: Placement requests, summed from the merge-safe hourly aggregate.
+    agg_hourly_expr: "sum(agg_hourly.requests)"
+    events_expr: "countIf(event_type = 'request')"
+
+  - id: sdk_errors
+    label: SDK errors
+    format: integer
+    description: SDK-reported errors, summed from the merge-safe hourly aggregate.
+    agg_hourly_expr: "sum(agg_hourly.sdk_errors)"
+    events_expr: "countIf(event_type = 'error')"
+
+  - id: revenue_minor
+    label: Revenue (minor units)
+    format: currency_minor
+    description: Verified purchase revenue in integer minor units.
+    agg_hourly_expr: null
+    events_expr: "sumIf(events.revenue_minor, event_type = 'purchase')"
+
+  - id: ivt_events
+    label: Invalid traffic events
+    format: integer
+    description: Renders and clicks labelled GIVT or SIVT.
+    agg_hourly_expr: "sumIf(agg_hourly.renders + agg_hourly.clicks, agg_hourly.ivt = 1)"
+    events_expr: "countIf(traffic_class IN ('givt', 'sivt'))"
+
+  - id: consented_visitors
+    label: Consented visitors
+    format: integer
+    description: Unique visitors with granted consent. Raw events only fall back to exact counting.
+    agg_hourly_expr: "uniqMerge(agg_hourly.visitors)"
+    events_expr: "uniqExact(events.visitor_id)"
+
+  - id: confirmed_clicks
+    label: Confirmed clicks
+    format: integer
+    description: Clicks whose landing page confirmed the visit within 60 s.
+    agg_hourly_expr: null
+    events_expr: "countIf(events.event_type = 'landing')"
+
+  - id: stale_delivery_rate
+    label: Stale delivery rate
+    format: percent
+    description: Events delivered after the 10-minute grace window, as a share of all events.
+    agg_hourly_expr: null
+    events_expr: "if(count() = 0, 0.0, 100.0 * countIf(events.traffic_class = 'stale') / count())"
+
+  - id: spend_minor
+    label: Spend (minor units, modelled)
+    format: currency_minor
+    description: >-
+      Modelled spend in integer minor units, derived from attributed purchase revenue on the events
+      table until the billing ledger is exposed as its own source in 05d. Modelled, never measured.
+    agg_hourly_expr: null
+    events_expr: "sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1)"
+
+  - id: cpm_minor
+    label: CPM (minor units, modelled)
+    format: currency_minor
+    description: >-
+      Modelled spend per 1,000 viewable impressions in integer minor units, floor-rounded. Modelled
+      over `events.revenue_minor` until 05d exposes the ledger.
+    agg_hourly_expr: null
+    events_expr: "intDiv(1000 * sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1), greatest(1, uniqExactIf(events.impression_id, events.event_type = 'viewable')))"
+
+  - id: cpc_minor
+    label: CPC (minor units, modelled)
+    format: currency_minor
+    description: >-
+      Modelled spend per confirmed click in integer minor units, floor-rounded. Modelled over
+      `events.revenue_minor` until 05d exposes the ledger.
+    agg_hourly_expr: null
+    events_expr: "intDiv(sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1), greatest(1, countIf(events.event_type = 'landing')))"
+
+  - id: cpa_minor
+    label: CPA (minor units, modelled)
+    format: currency_minor
+    description: >-
+      Modelled spend per verified purchase in integer minor units, floor-rounded. Modelled over
+      `events.revenue_minor` until 05d exposes the ledger.
+    agg_hourly_expr: null
+    events_expr: "intDiv(sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1), greatest(1, uniqExactIf(events.order_id, events.event_type = 'purchase' AND events.verified = 1)))"
+
+  - id: roas
+    label: ROAS (modelled)
+    format: ratio
+    description: >-
+      Not available until ad spend is ingested: no verified cost column exists yet, so a return on
+      ad spend cannot be computed honestly and reports `0` instead of the fabricated 100 % that
+      dividing attributed revenue by itself produced. The metric keeps its id and format so a saved
+      report or a dashboard keeps its shape until the billing ledger becomes the real cost side.
+    agg_hourly_expr: null
+    events_expr: "0"
+
+  - id: pacing_pct
+    label: Delivery fill %
+    format: percent
+    description: >-
+      Delivered renders as a share of the placement requests that were served: the measured half of
+      pacing. Goal-based pacing lives in `sc_pacing_targets`, not in the events table.
+    agg_hourly_expr: null
+    events_expr: "if(countIf(events.event_type = 'request') = 0, 0.0, 100.0 * countIf(events.event_type = 'render') / countIf(events.event_type = 'request'))"
+
+  - id: share_of_voice
+    label: Share of voice %
+    format: percent
+    description: Sponsor renders as a share of every render in the reported scope.
+    agg_hourly_expr: null
+    events_expr: "if(countIf(events.event_type = 'render') = 0, 0.0, 100.0 * countIf(events.event_type = 'render' AND events.sponsor_id > 0) / countIf(events.event_type = 'render'))"
+
+dimensions:
+  - id: hour
+    agg_hourly_col: "toStartOfHour(agg_hourly.hour)"
+    events_col: "toStartOfHour(events.event_time)"
+    filterable: false
+
+  - id: day
+    agg_hourly_col: "toDate(agg_hourly.hour, {tz})"
+    events_col: "toDate(events.event_time, {tz})"
+    filterable: false
+
+  - id: shop_id
+    agg_hourly_col: "shop_id"
+    events_col: "shop_id"
+    filterable: true
+    value_type: uint64
+
+  - id: placement_id
+    agg_hourly_col: "placement_id"
+    events_col: "placement_id"
+    filterable: true
+    value_type: uint64
+
+  - id: format
+    agg_hourly_col: "format"
+    events_col: "format"
+    filterable: true
+
+  - id: campaign_id
+    agg_hourly_col: "campaign_id"
+    events_col: "campaign_id"
+    filterable: true
+    value_type: uint64
+
+  - id: creative_id
+    agg_hourly_col: "creative_id"
+    events_col: "creative_id"
+    filterable: true
+    value_type: uint64
+
+  - id: sponsor_id
+    agg_hourly_col: "sponsor_id"
+    events_col: "sponsor_id"
+    filterable: true
+    value_type: uint64
+
+  - id: product_id
+    agg_hourly_col: "product_id"
+    events_col: "product_id"
+    filterable: true
+
+  - id: page_type
+    agg_hourly_col: "page_type"
+    events_col: "page_type"
+    filterable: true
+
+  - id: device_class
+    agg_hourly_col: "device_class"
+    events_col: "device_class"
+    filterable: true
+
+  - id: country
+    agg_hourly_col: "country"
+    events_col: "country"
+    filterable: true
+
+  - id: consent_state
+    agg_hourly_col: "consent_state"
+    events_col: "consent_state"
+    filterable: true
+
+  - id: traffic_class
+    agg_hourly_col: null
+    events_col: "traffic_class"
+    filterable: true

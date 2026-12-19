@@ -1,0 +1,127 @@
+---
+- name: Fetch the ClickHouse repository signing key
+  ansible.builtin.get_url:
+    url: https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key
+    dest: /tmp/clickhouse-repomd.key
+    mode: "0644"
+
+- name: Dearmor the ClickHouse signing key
+  ansible.builtin.shell: |
+    set -euo pipefail
+    gpg --batch --yes --dearmor -o /usr/share/keyrings/clickhouse-keyring.gpg /tmp/clickhouse-repomd.key
+  args:
+    executable: /bin/bash
+    creates: /usr/share/keyrings/clickhouse-keyring.gpg
+
+- name: Add the ClickHouse apt repository
+  ansible.builtin.deb822_repository:
+    name: clickhouse
+    types: [deb]
+    uris: https://packages.clickhouse.com/deb
+    suites: stable
+    components: [main]
+    signed_by: /usr/share/keyrings/clickhouse-keyring.gpg
+
+- name: Install ClickHouse server without the interactive default-user prompt
+  ansible.builtin.apt:
+    name:
+      - clickhouse-server
+      - clickhouse-client
+    state: present
+    update_cache: true
+  environment:
+    CLICKHOUSE_SKIP_USER_SETUP: "1"
+
+- name: Mount the data volume
+  ansible.posix.mount:
+    path: "{{ clickhouse_data_mount }}"
+    src: "{{ sc_data_device }}"
+    fstype: ext4
+    opts: defaults,nofail
+    state: mounted
+
+- name: Create ClickHouse data directories on the volume
+  ansible.builtin.file:
+    path: "{{ clickhouse_data_mount }}/clickhouse"
+    state: directory
+    owner: clickhouse
+    group: clickhouse
+    mode: "0750"
+
+- name: Bind ClickHouse to the private address and loopback only
+  ansible.builtin.template:
+    src: sc-network.xml.j2
+    dest: /etc/clickhouse-server/config.d/sc-network.xml
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  notify: Restart clickhouse
+
+- name: Point ClickHouse storage at the data volume
+  ansible.builtin.template:
+    src: sc-storage.xml.j2
+    dest: /etc/clickhouse-server/config.d/sc-storage.xml
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  notify: Restart clickhouse
+
+- name: Create application and backup users with SHA-256 password hashes
+  ansible.builtin.template:
+    src: sc-users.xml.j2
+    dest: /etc/clickhouse-server/users.d/sc-users.xml
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  no_log: true
+  notify: Restart clickhouse
+
+- name: Allow ClickHouse traffic from the private network only
+  community.general.ufw:
+    rule: allow
+    src: "{{ sc_private_network_cidr }}"
+    port: "{{ item }}"
+    proto: tcp
+    direction: in
+  loop:
+    - "8123"
+    - "9000"
+
+- name: Start ClickHouse
+  ansible.builtin.systemd:
+    name: clickhouse-server
+    enabled: true
+    state: started
+
+- name: Flush handlers so the new listener is live before backups run
+  ansible.builtin.meta: flush_handlers
+
+- name: Install the nightly backup script
+  ansible.builtin.template:
+    src: backup-cron.sh.j2
+    dest: /usr/local/sbin/sc-clickhouse-backup
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Store backup credentials readable only by root
+  ansible.builtin.copy:
+    dest: /etc/sc/clickhouse-backup.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      CH_BACKUP_USER=sc_backup
+      CH_BACKUP_PASSWORD={{ ch_backup_password }}
+      R2_ACCESS_KEY_ID={{ r2_access_key_id }}
+      R2_SECRET_ACCESS_KEY={{ r2_secret_access_key }}
+  no_log: true
+
+- name: Schedule the nightly ClickHouse BACKUP to R2
+  ansible.builtin.cron:
+    name: sc-clickhouse-backup
+    cron_file: sc-clickhouse-backup
+    user: root
+    minute: "10"
+    hour: "3"
+    job: "/usr/local/sbin/sc-clickhouse-backup >> /var/log/sc-clickhouse-backup.log 2>&1"

@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}Report Builder &middot; merchant{% endblock %}
+{% block content %}
+<h1>Custom Report Builder</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+{% if !new_api_key.is_empty() %}
+<div class="card">
+  <h2>New API key</h2>
+  <p class="hint">Copy it now: only its SHA-256 digest is stored, so this value is shown exactly once.</p>
+  <pre class="token">{{ new_api_key }}</pre>
+</div>
+{% endif %}
+
+<form class="card" method="post" action="/reports/saved">
+  <h2>Build a report</h2>
+  <div class="grid">
+    <div><label for="name">Name</label><input id="name" name="name" type="text" required maxlength="120"></div>
+    <div><label for="shop">Shop</label>
+      <select id="shop" name="shop_id">
+        <option value="">All shops</option>
+        {% for shop in shops %}<option value="{{ shop.id }}">{{ shop.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div><label for="from">From</label><input id="from" name="from" type="date" value="{{ from }}"></div>
+    <div><label for="to">To</label><input id="to" name="to" type="date" value="{{ to }}"></div>
+    <div><label for="comparison">Compare with</label>
+      <select id="comparison" name="comparison">
+        <option value="">No comparison</option>
+        <option value="previous_period">Previous period</option>
+        <option value="yoy">Year over year</option>
+      </select>
+    </div>
+    <div><label for="ivt">Invalid traffic</label>
+      <select id="ivt" name="exclude_ivt">
+        <option value="true" selected>Excluded (clean only)</option>
+        <option value="false">Include</option>
+      </select>
+    </div>
+  </div>
+  <fieldset>
+    <legend>Metrics</legend>
+    <div class="chips">
+      {% for metric in metrics %}
+      <label class="chip">
+        <input type="checkbox" name="metric" value="{{ metric.id }}">
+        <span>{{ metric.id }}</span>
+        <em>{{ metric.label }}</em>
+      </label>
+      {% endfor %}
+    </div>
+    <p class="hint">Send the chosen ids as one comma-separated <code>metrics</code> field, e.g. <code>renders,viewables,confirmed_clicks</code>.</p>
+    <div><label for="metrics">Metrics (comma separated)</label><input id="metrics" name="metrics" type="text" required></div>
+  </fieldset>
+  <fieldset>
+    <legend>Dimensions</legend>
+    <div class="chips">
+      {% for dimension in dimensions %}
+      <label class="chip"><span>{{ dimension.id }}</span></label>
+      {% endfor %}
+    </div>
+    <div><label for="dimensions">Dimensions (comma separated)</label><input id="dimensions" name="dimensions" type="text" value="day"></div>
+  </fieldset>
+  <p class="actions"><button type="submit">Save report</button></p>
+</form>
+
+<div class="card">
+  <h2>Saved reports</h2>
+  {% if saved.is_empty() %}
+  <p class="hint">No saved reports yet.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Name</th><th>Shop</th><th>Created by</th><th>Created</th></tr></thead>
+    <tbody>
+    {% for report in saved %}
+      <tr><td>{{ report.name }}</td><td>{{ report.shop_id }}</td><td>{{ report.created_by }}</td><td>{{ report.created_at }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<form class="card" method="post" action="/reports/schedules">
+  <h2>Schedule a delivery</h2>
+  <div class="grid">
+    <div><label for="saved_report">Saved report</label>
+      <select id="saved_report" name="saved_report_id">
+        {% for option in saved_options %}<option value="{{ option.id }}">{{ option.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div><label for="cadence">Cadence</label>
+      <select id="cadence" name="cadence">
+        <option value="daily">Daily</option>
+        <option value="weekly">Weekly</option>
+        <option value="monthly">Monthly</option>
+      </select>
+    </div>
+    <div><label for="format">Format</label>
+      <select id="format" name="format">
+        <option value="csv">CSV</option>
+        <option value="xlsx">XLSX</option>
+        <option value="parquet">Parquet</option>
+      </select>
+    </div>
+    <div><label for="destination">Destination</label>
+      <select id="destination" name="destination_kind">
+        <option value="email">Email</option>
+        <option value="bucket">Bucket</option>
+      </select>
+    </div>
+    <div><label for="destination_email">Email</label><input id="destination_email" name="destination_email" type="email"></div>
+  </div>
+  <p class="actions"><button type="submit">Create schedule</button></p>
+</form>
+
+<div class="card">
+  <h2>Schedules</h2>
+  {% if schedules.is_empty() %}
+  <p class="hint">No scheduled deliveries yet.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>ID</th><th>Report</th><th>Cadence</th><th>Format</th><th>Destination</th><th>Next run</th><th>Last run</th><th>Active</th></tr></thead>
+    <tbody>
+    {% for schedule in schedules %}
+      <tr>
+        <td>{{ schedule.id }}</td>
+        <td>{{ schedule.saved_report_id }}</td>
+        <td>{{ schedule.cadence }}</td>
+        <td>{{ schedule.format }}</td>
+        <td>{{ schedule.destination_kind }}</td>
+        <td>{{ schedule.next_run_at }}</td>
+        <td>{{ schedule.last_run_at }}</td>
+        <td>{% if schedule.active %}yes{% else %}no{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<form class="card" method="post" action="/api-keys">
+  <h2>Reporting API keys</h2>
+  <p class="hint">A key can only read reports (<code>reports:read</code>) and is stored as a SHA-256 digest.</p>
+  <div class="grid">
+    <div><label for="key_name">Name</label><input id="key_name" name="name" type="text" maxlength="120"></div>
+  </div>
+  <p class="actions"><button type="submit">Create API key</button></p>
+</form>
+
+<div class="card">
+  <h2>Existing keys</h2>
+  {% if api_keys.is_empty() %}
+  <p class="hint">No API keys yet.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>ID</th><th>Name</th><th>Prefix</th><th>Last used</th><th>State</th><th></th></tr></thead>
+    <tbody>
+    {% for key in api_keys %}
+      <tr>
+        <td>{{ key.id }}</td>
+        <td>{{ key.name }}</td>
+        <td><code>{{ key.key_prefix }}…</code></td>
+        <td>{{ key.last_used_at }}</td>
+        <td>{% if key.revoked %}revoked{% else %}active{% endif %}</td>
+        <td>
+          {% if !key.revoked %}
+          <form method="post" action="/api-keys/{{ key.id }}/revoke"><button class="secondary" type="submit">Revoke</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

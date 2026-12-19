@@ -1,0 +1,14 @@
+{
+  "merchant": {
+    "sponsored": "Sponsored",
+    "placement": {
+      "label": "merchant placement",
+      "name": "Ad placement"
+    },
+    "app_embed": {
+      "label": "merchant loader",
+      "name": "merchant"
+    },
+    "in_stock": "In stock"
+  }
+}

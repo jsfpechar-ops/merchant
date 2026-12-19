@@ -1,0 +1,12 @@
+[package]
+name = "decision-load"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true

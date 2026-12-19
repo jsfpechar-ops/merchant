@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Publishes &middot; merchant{% endblock %}
+{% block content %}
+<h1>Publish history</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<div class="card">
+  <form method="get" action="/publishes">
+    <div class="grid">
+      <div><label for="shop_id">Shop</label>
+        <select id="shop_id" name="shop_id">
+          {% for shop in shops %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <p class="actions"><button type="submit">Show</button></p>
+  </form>
+  {% if !selected_shop.is_empty() %}
+  <form method="post" action="/shops/{{ selected_shop }}/publish">
+    <p class="actions"><button type="submit">Request publish</button></p>
+  </form>
+  {% endif %}
+</div>
+{% if rows.is_empty() %}<p class="hint">No publishes yet.</p>{% else %}
+<table>
+  <thead><tr><th>Version</th><th>State</th><th>State version</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>
+      <td>{{ row.version }}</td>
+      <td>{{ row.state }}</td>
+      <td>{{ row.state_version }}</td>
+      <td class="actions">
+        {% if row.can_rollback %}
+        <form method="post" action="/publishes/{{ row.id }}/rollback">
+          <button type="submit">Rollback</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Sponsor Portal &middot; merchant{% endblock %}
+{% block content %}
+<h1>Sponsor Portal</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<p class="hint">
+  A share link is read-only and revocable. It shows one sponsor, one optional campaign and the exact
+  date range stored with it: the URL never widens that scope.
+</p>
+
+{% if !read_only %}
+<form class="card" method="post" action="/sponsors/0/share-links" onsubmit="this.action='/sponsors/'+document.getElementById('sponsor').value+'/share-links'">
+  <h2>New share link</h2>
+  <div class="grid">
+    <div>
+      <label for="sponsor">Sponsor</label>
+      <select id="sponsor" name="sponsor_id">
+        {% for sponsor in sponsors %}<option value="{{ sponsor.id }}">{{ sponsor.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div><label for="campaign">Campaign ID (optional)</label><input id="campaign" name="campaign_id" type="text" inputmode="numeric"></div>
+    <div><label for="from">From</label><input id="from" name="from" type="date" value="{{ default_from }}"></div>
+    <div><label for="to">To</label><input id="to" name="to" type="date" value="{{ today }}"></div>
+    <div><label for="expires">Expires in (days)</label><input id="expires" name="expires_in_days" type="number" min="1" max="365" value="30"></div>
+  </div>
+  <p class="actions"><button type="submit">Create share link</button></p>
+</form>
+{% else %}
+<p class="hint">Your role is read-only: share links can be viewed but not created or revoked.</p>
+{% endif %}
+
+<div class="card">
+  <h2>Share links</h2>
+  {% if links.is_empty() %}
+  <p class="hint">No share links yet.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>ID</th><th>Sponsor</th><th>Campaign</th><th>From</th><th>To</th><th>Expires</th><th>State</th><th>Created by</th><th></th></tr></thead>
+    <tbody>
+    {% for link in links %}
+      <tr>
+        <td>{{ link.id }}</td>
+        <td>{{ link.sponsor_name }}</td>
+        <td>{% if let Some(campaign_id) = link.campaign_id %}{{ campaign_id }}{% else %}all{% endif %}</td>
+        <td>{{ link.from }}</td>
+        <td>{{ link.to }}</td>
+        <td>{{ link.expires_at }}</td>
+        <td>{{ link.state }}</td>
+        <td>{{ link.created_by }}</td>
+        <td>
+          {% if !read_only && link.state == "active" %}
+          <form method="post" action="/share-links/{{ link.id }}/revoke"><button class="secondary" type="submit">Revoke</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

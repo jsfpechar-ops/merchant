@@ -1,0 +1,36 @@
+[package]
+name = "sc-workers"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+async-nats.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clickhouse.workspace = true
+futures.workspace = true
+parquet.workspace = true
+reqwest.workspace = true
+sc-analytics.workspace = true
+sc-actions.workspace = true
+sc-autopilot.workspace = true
+sc-core.workspace = true
+sc-db.workspace = true
+sc-shopify.workspace = true
+sc-shoptet.workspace = true
+sc-storage.workspace = true
+sc-web-embed.workspace = true
+sc-telemetry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

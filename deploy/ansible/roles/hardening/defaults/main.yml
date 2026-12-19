@@ -1,0 +1,4 @@
+---
+# Set to true only for the very first bootstrap run, before WireGuard works. It opens public SSH
+# and drops the sshd ListenAddress restriction. Restrict the Hetzner bootstrap firewall rule as well.
+hardening_ufw_allow_public_ssh: false

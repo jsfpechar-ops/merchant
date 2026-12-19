@@ -1,0 +1,29 @@
+# Managed by Ansible (roles/nats). Listeners bind only to this host's private address, never to a
+# public interface. Clients authenticate; anonymous access is disabled by omitting a no_auth_user.
+server_name: {{ inventory_hostname }}
+listen: {{ private_ip }}:4222
+http: {{ private_ip }}:8222
+
+jetstream {
+  store_dir: /var/lib/nats/jetstream
+  max_file: 50GB
+}
+{% if groups['nats'] | length > 1 %}
+
+cluster {
+  name: sc-{{ sc_environment }}
+  listen: {{ private_ip }}:6222
+  routes: [
+{% set peers = groups['nats'] | reject('equalto', inventory_hostname) | list %}
+{% for h in peers %}
+    nats-route://{{ hostvars[h].private_ip }}:6222{{ ',' if not loop.last else '' }}
+{% endfor %}
+  ]
+}
+{% endif %}
+
+authorization {
+  users: [
+    { user: {{ sc_nats_user }}, password: "{{ nats_app_password }}" }
+  ]
+}

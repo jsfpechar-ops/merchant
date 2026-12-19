@@ -1,0 +1,10 @@
+# Managed by Ansible (roles/app). Bound to the private address and loopback, password required.
+# Persistence is off: Valkey holds only live counters for the decision service.
+bind 127.0.0.1 {{ private_ip }}
+port 6379
+protected-mode yes
+requirepass {{ valkey_password }}
+save ""
+appendonly no
+maxmemory 512mb
+maxmemory-policy noeviction

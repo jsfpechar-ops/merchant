@@ -1,0 +1,19 @@
+# Representative cloud & data-centre IP CIDR blocks (inspired by MIT-licensed moonetix/datacenter-ip-ranges).
+# Checked strictly in memory; IP addresses are never stored or logged.
+# In production, load daily-updated lists via DATACENTER_CIDR_LIST_PATH.
+3.0.0.0/9
+13.32.0.0/15
+18.128.0.0/9
+34.64.0.0/10
+35.184.0.0/13
+52.0.0.0/11
+54.144.0.0/12
+65.21.0.0/16
+95.216.0.0/15
+104.196.0.0/14
+138.201.0.0/16
+157.90.0.0/16
+167.99.0.0/16
+178.62.0.0/15
+2a01:4f8::/32
+2a01:4f9::/32

@@ -1,0 +1,8 @@
+---
+# primary or standby. Set per host in the inventory: stage 2 has one of each.
+postgres_role: primary
+postgres_version: 17
+postgres_stanza: sc
+postgres_data_mount: /srv/data
+postgres_data_dir: "{{ postgres_data_mount }}/postgresql/{{ postgres_version }}/main"
+postgres_service: "postgresql@{{ postgres_version }}-main"

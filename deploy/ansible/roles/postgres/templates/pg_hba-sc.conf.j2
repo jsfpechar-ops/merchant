@@ -1,0 +1,4 @@
+# Managed by Ansible (roles/postgres). SCRAM only, private network only; no trust entries.
+host    merchant    sc_owner        {{ sc_private_network_cidr }}    scram-sha-256
+host    merchant    sc_app          {{ sc_private_network_cidr }}    scram-sha-256
+host    replication    sc_replicator   {{ sc_private_network_cidr }}    scram-sha-256

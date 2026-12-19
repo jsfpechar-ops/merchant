@@ -1,0 +1,21 @@
+# sc-migrate-ch: versioned ClickHouse schema migrations (crates/analytics/migrations).
+# Runs as a one-shot pre-rollout gate on the app host, built from the same commit as the app
+# images so the schema it applies can never drift from the code that is about to start.
+# Non-HTTP, so it runs on distroless (no shell, no package manager) with no HEALTHCHECK.
+
+ARG RUST_VERSION=1.100
+
+FROM rust:${RUST_VERSION}-bookworm AS builder
+WORKDIR /src
+COPY . .
+# rust-toolchain.toml says channel=stable; removing it stops rustup downloading a second toolchain on top of the pinned builder image.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    rm -f rust-toolchain.toml \
+ && cargo build --release --locked --bin sc-migrate-ch \
+ && install -D -m 0755 target/release/sc-migrate-ch /out/usr/local/bin/sc-migrate-ch
+
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+COPY --from=builder /out/usr/local/bin/sc-migrate-ch /usr/local/bin/sc-migrate-ch
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/sc-migrate-ch"]

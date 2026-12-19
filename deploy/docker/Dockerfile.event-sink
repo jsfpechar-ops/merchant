@@ -1,0 +1,24 @@
+# sc-event-sink: durable NATS JetStream consumer -> ClickHouse + hourly Parquet archive.
+# Non-HTTP, so it runs on distroless (no shell, no package manager) with no HEALTHCHECK.
+
+ARG RUST_VERSION=1.100
+
+FROM rust:${RUST_VERSION}-bookworm AS builder
+WORKDIR /src
+COPY . .
+# rust-toolchain.toml says channel=stable; removing it stops rustup downloading a second toolchain on top of the pinned builder image.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    rm -f rust-toolchain.toml \
+ && cargo build --release --locked --bin sc-event-sink \
+ && install -D -m 0755 target/release/sc-event-sink /out/usr/local/bin/sc-event-sink \
+ && install -d -m 0750 /out/var/lib/sc/archive
+
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+COPY --from=builder /out/usr/local/bin/sc-event-sink /usr/local/bin/sc-event-sink
+# The binary stays root-owned; only the archive directory belongs to the service user.
+COPY --from=builder --chown=10001:10001 /out/var/lib/sc/ /var/lib/sc/
+ENV ARCHIVE_DIR=/var/lib/sc/archive
+USER 10001:10001
+WORKDIR /var/lib/sc
+ENTRYPOINT ["/usr/local/bin/sc-event-sink"]

@@ -1,0 +1,130 @@
+{%- comment -%}
+  merchant placement block.
+
+  Slide one is rendered by Liquid, on the server, from the live product: the price comes from
+  `product.price` and the availability from `product.available`, so the first thing a shopper sees
+  is never a cached price and never an out-of-stock offer. Rotation, viewability measurement and
+  the remaining slides are hydrated by `sc.js` from `blocks/app-embed.liquid`.
+
+  Nothing is rendered at all when there is no published setup, no matching placement, or a product
+  that has gone unavailable: an empty block costs zero layout and zero CLS.
+{%- endcomment -%}
+
+{%- liquid
+  assign setup = shop.metafields.merchant.setup.value
+  assign wanted_id = block.settings.placement_id | strip
+  assign reserved_height = block.settings.height_px | default: 250
+  assign cdn_base = block.settings.cdn_base | default: 'https://cdn.merchant.com'
+  assign placement = blank
+  assign slide = blank
+  assign product = blank
+  if setup != blank
+    if wanted_id != blank
+      assign placement = setup.placements | where: 'id', wanted_id | first
+    elsif setup.placements.first
+      assign placement = setup.placements.first
+    endif
+    if placement != blank
+      assign slide = placement.slides | first
+    endif
+    if slide != blank
+      assign product = all_products[slide.product_handle]
+    endif
+  endif
+-%}
+
+{%- if placement != blank and slide != blank and product != blank and product.available -%}
+  <section
+    class="merchant-placement"
+    data-sc-placement="{{ placement.id | escape }}"
+    data-sc-hydrate="true"
+    data-sc-slide-count="{{ placement.slides.size }}"
+    style="min-height: {{ reserved_height }}px; --sc-placement-height: {{ reserved_height }}px"
+    aria-label="{{ 'merchant.placement.name' | t | escape }}"
+  >
+    <article class="merchant-slide" data-sc-slide="1">
+      <a
+        class="merchant-slide__link"
+        href="{{ slide.href | escape }}"
+        rel="sponsored noopener"
+        target="_blank"
+      >
+        <span class="merchant-slide__badge">{{ 'merchant.sponsored' | t | escape }}</span>
+        {%- if slide.image_url != blank -%}
+          <img
+            class="merchant-slide__image"
+            src="{{ slide.image_url | escape }}"
+            alt=""
+            loading="lazy"
+            decoding="async"
+          >
+        {%- endif -%}
+        <span class="merchant-slide__copy">
+          {%- if slide.headline != blank -%}
+            <span class="merchant-slide__headline">{{ slide.headline | escape }}</span>
+          {%- endif -%}
+          <span class="merchant-slide__price">{{ product.price | money }}</span>
+          {%- comment -%}
+            An Omnibus "was" price is only shown when the setup marks the reference as compliant: a
+            stale Shopify `compare_at_price` is never proof of a 30-day low.
+          {%- endcomment -%}
+          {%- if slide.was_price_compliant and product.compare_at_price > product.price -%}
+            <s class="merchant-slide__was">{{ product.compare_at_price | money }}</s>
+          {%- endif -%}
+          <span class="merchant-slide__stock">{{ 'merchant.in_stock' | t | escape }}</span>
+        </span>
+      </a>
+    </article>
+  </section>
+{%- elsif setup != blank and block.settings.show_placeholder -%}
+  {%- comment -%}
+    Merchant preview only: reserves the exact height so the theme editor shows where the block sits
+    without ever claiming a price or an offer that does not exist.
+  {%- endcomment -%}
+  <section
+    class="merchant-placement merchant-placement--empty"
+    data-sc-placement="{{ wanted_id | escape }}"
+    style="min-height: {{ reserved_height }}px; --sc-placement-height: {{ reserved_height }}px"
+  >
+    <span class="merchant-slide__badge">{{ 'merchant.sponsored' | t | escape }}</span>
+  </section>
+{%- endif -%}
+
+{% schema %}
+{
+  "name": "merchant placement",
+  "target": "section",
+  "settings": [
+    {
+      "type": "text",
+      "id": "placement_id",
+      "label": "Placement id",
+      "info": "Leave empty to use the first placement in the published setup."
+    },
+    {
+      "type": "range",
+      "id": "height_px",
+      "label": "Reserved height",
+      "min": 60,
+      "max": 600,
+      "step": 10,
+      "default": 250,
+      "unit": "px",
+      "info": "The box occupies its final size immediately, so the page never shifts while the ad loads."
+    },
+    {
+      "type": "text",
+      "id": "cdn_base",
+      "label": "CDN base URL",
+      "default": "https://cdn.merchant.com",
+      "info": "Where sc.js and the published setup are served from."
+    },
+    {
+      "type": "checkbox",
+      "id": "show_placeholder",
+      "label": "Show an empty placeholder while no offer is available",
+      "default": false
+    }
+  ]
+}
+{% endschema %}

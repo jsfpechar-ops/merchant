@@ -1,0 +1,105 @@
+---
+# Non-secret defaults for every host. Secrets never live here: they come from the SOPS-encrypted
+# file passed with `-e @<decrypted-path>` (see README.md). Secret values are referenced by name only.
+
+sc_environment: staging
+
+# Hetzner private network. Data stores bind to a host's private_ip and firewall rules trust only this range.
+sc_private_network_cidr: 10.20.0.0/16
+
+# WireGuard admin mesh. The ops node is the hub; every other node peers only with the hub.
+wireguard_listen_port: 51820
+wireguard_admin_cidr: 10.100.0.0/24
+wireguard_admin_peers: []
+# Example entry, uncomment and fill in:
+#  - name: laptop-alice
+#    address: 10.100.0.101/32
+#    public_key: REPLACE_ME
+
+# OTLP forwarding. Services export to 127.0.0.1:4318 and Alloy relays to Grafana Cloud EU.
+# Verify the stack-specific OTLP gateway URL in Grafana Cloud before the first run.
+grafana_cloud_otlp_endpoint: https://otlp-gateway-prod-eu-west-2.grafana.net/otlp
+
+# Cloudflare R2 (S3 API). Buckets are created by OpenTofu with these names.
+r2_endpoint: "https://REPLACE_ME_ACCOUNT_ID.r2.cloudflarestorage.com"
+r2_bucket_pgbackrest: "merchant-{{ sc_environment }}-pgbackrest"
+r2_bucket_clickhouse_backups: "merchant-{{ sc_environment }}-clickhouse-backups"
+
+# Pinned artifacts. Checksums come from the upstream SHA256SUMS where one is published. cloudflared
+# publishes none, so its checksum was computed from the exact artifact and is recorded here.
+nats_version: "2.15.4"
+nats_sha256: "f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85"
+alloy_version: "1.23.0"
+alloy_sha256: "4f29754be839b01d336fc5cc1432a78f8e8c1dc6b827cc92d9f5adfcea5a7863"
+cloudflared_version: "2026.12.1"
+cloudflared_sha256: "0b11d07d65a43a66da5f9a883a8defe8aa5da0d69b4cfcf461601cd32cbf7657"
+valkey_image: "valkey/valkey:8-alpine"
+
+# Application images, by repository path. Digests are supplied per deploy by CI, never stored here.
+sc_image_prefix: "ghcr.io/jsfpechar-ops/merchant"
+sc_image_digests: {}
+
+# Non-secret environment shared by every service. Keys match the variables each Rust binary reads.
+# Listeners bind to loopback: containers run with host networking and cloudflared on the same host
+# is the only way in, so nothing listens on a public or private interface by accident.
+sc_env_common:
+  APP_ENV: production
+  OTEL_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318"
+  NATS_EVENTS_STREAM: EVENTS_V1
+  CLICKHOUSE_DATABASE: merchant
+  COLLECTOR_ADDR: "127.0.0.1:8081"
+  API_ADDR: "127.0.0.1:8080"
+  DECISION_ADDR: "127.0.0.1:8082"
+  SPOOL_DIR: /var/lib/sc/spool
+  ARCHIVE_DIR: /var/lib/sc/archive
+  MEDIA_DIR: /var/lib/sc/media
+  CDN_DIR: /var/lib/sc/cdn
+  EXPORT_DIR: "{{ sc_exports_dir }}"
+  VALKEY_TIMEOUT_MS: "40"
+  # Log filter and event-sink tuning (audit P1-09). These mirror the compiled Rust defaults
+  # (crates/telemetry/src/lib.rs, crates/event-sink/src/consumer.rs, crates/core/src/limits.rs),
+  # so rendering them changes no behavior; override per environment when needed.
+  RUST_LOG: info
+  SINK_BATCH_SIZE: "10000"
+  SINK_FLUSH_INTERVAL_MS: "2000"
+  SINK_CONSUMER_NAME: event-sink-v1
+  ARCHIVE_PRUNE_ENABLED: "0"
+  # Worker loop intervals and stream (audit P1-09). Defaults mirror crates/workers/src/config.rs.
+  WORKER_EVENTS_STREAM: WORKER_EVENTS_V1
+  PACING_INTERVAL_SECS: "60"
+  OUTBOX_INTERVAL_SECS: "1"
+  BILLING_INTERVAL_SECS: "3600"
+  ATTRIBUTION_INTERVAL_SECS: "60"
+  CATALOG_DRIFT_INTERVAL_SECS: "60"
+  AUTOPILOT_ANOMALY_INTERVAL_SECS: "3600"
+  AUTOPILOT_FATIGUE_INTERVAL_SECS: "86400"
+  AUTOPILOT_HOLDOUT_INTERVAL_SECS: "3600"
+  AUTOPILOT_PRIOR_CTR_BP: "200"
+  SLOT_HEALTH_INTERVAL_SECS: "900"
+  WEEKLY_REPORT_INTERVAL_SECS: "604800"
+  SCHEDULED_REPORT_INTERVAL_SECS: "60"
+  SIVT_STREAM_INTERVAL_SECS: "60"
+  SIVT_NIGHTLY_INTERVAL_SECS: "3600"
+  SIVT_NIGHTLY_DELAY_SECS: "3600"
+
+# Writable exports directory for scheduled reports (audit P1-09). The app role provisions this
+# directory on each app host and mounts it read-write into sc-workers only; EXPORT_DIR above points
+# at the same path inside the container, so report artifacts never hit the read-only rootfs.
+sc_exports_dir: /var/lib/sc/exports
+
+# IVT classifier data lists (docs/TRAFFIC-QUALITY.md Layer 2; audit P0-02). The app role
+# provisions these into sc_ivt_dir on each app host before the tier starts and mounts the
+# directory read-only into sc-collector only. The bundled defaults under roles/app/files/ivt/
+# mirror the collector's embedded samples; production MUST override
+# sc_ivt_datacenter_cidrs_content with a real dataset of at least sc_ivt_min_production_prefixes
+# valid prefixes, otherwise the app preflight fails the deploy with an actionable diagnostic
+# (the collector likewise refuses APP_ENV=production on a short list).
+sc_ivt_dir: /var/lib/sc/ivt
+sc_ivt_min_production_prefixes: 500
+# Optional inline content overrides. Leave empty to ship the bundled sample file; set to the
+# full list body to replace it without forking the role. Non-secret, so these live here rather
+# than in the SOPS-encrypted secrets file.
+sc_ivt_datacenter_cidrs_content: ""
+sc_ivt_datacenter_asns_content: ""
+sc_ivt_bot_uas_content: ""

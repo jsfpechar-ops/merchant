@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Audit log &middot; merchant{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+<p class="actions">
+  <a class="button" href="/api/v1/exports/audit?format=csv_cz_sk">Export CSV (Excel CZ/SK)</a>
+  <a class="button secondary" href="/api/v1/exports/audit?format=csv_rfc">Export RFC CSV</a>
+</p>
+{% if rows.is_empty() %}<p class="hint">Nothing recorded yet.</p>{% else %}
+<table>
+  <thead><tr>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,14 @@
+# Managed by Ansible (roles/postgres). Listens only on the private address and loopback.
+listen_addresses = '127.0.0.1,{{ private_ip }}'
+port = 5432
+password_encryption = scram-sha-256
+max_connections = 200
+wal_level = replica
+max_wal_senders = 10
+max_replication_slots = 10
+hot_standby = on
+wal_compression = on
+# Continuous WAL archiving to R2 gives point-in-time recovery (docs/runbooks/postgres-failover.md).
+archive_mode = {{ 'on' if postgres_role == 'primary' else 'off' }}
+archive_command = 'pgbackrest --stanza={{ postgres_stanza }} archive-push %p'
+archive_timeout = 60

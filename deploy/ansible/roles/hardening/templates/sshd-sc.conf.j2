@@ -1,0 +1,16 @@
+# Managed by Ansible (roles/hardening). Keys only, root login off, and sshd bound to the WireGuard
+# address so it is unreachable from the public interface once the bootstrap rule is removed.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+PubkeyAuthentication yes
+X11Forwarding no
+AllowTcpForwarding no
+MaxAuthTries 3
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+{% if not hardening_ufw_allow_public_ssh | default(false) | bool %}
+ListenAddress {{ wg_address.split('/')[0] }}
+{% endif %}

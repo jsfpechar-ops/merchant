@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a new feature or improvement
+title: "[feature]: "
+labels: ["type: feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the solution or behaviour you are proposing.
+    validations:
+      required: true
+  - type: input
+    id: doc-section
+    attributes:
+      label: Which doc section does it affect?
+      description: e.g. docs/ARCHITECTURE.md §5, docs/RUNTIME-PROTOCOL.md §3
+    validations:
+      required: false

@@ -1,0 +1,8 @@
+# SOPS creation rules. Recipients are age PUBLIC keys, which are not secret. Replace the placeholders
+# with the operator and CI recipients before encrypting. Private age keys never enter the repository;
+# the CI private key lives only in the GitHub environment secret SOPS_AGE_KEY.
+creation_rules:
+  - path_regex: ^deploy/secrets/.*\.enc\.yaml$
+    age: "age1REPLACE_ME_OPERATOR,age1REPLACE_ME_CI"
+  - path_regex: ^deploy/tofu/environments/.*\.enc\.tfvars$
+    age: "age1REPLACE_ME_OPERATOR,age1REPLACE_ME_CI"

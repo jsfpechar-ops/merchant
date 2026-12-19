@@ -1,0 +1,210 @@
+---
+# Application tier. Each service lists exactly the environment keys it may read, so a compromised
+# container cannot pick up credentials it never needed.
+#
+# Connection strings are composed here from secret values referenced by name. The secrets file
+# provides: pg_owner_password, pg_app_password, ch_app_password, nats_app_password, valkey_password,
+# sc_env_secret.
+#
+# Postgres uses two identities (P0-01): sc_owner runs migrations and owns every table and
+# SECURITY DEFINER function (BYPASSRLS so definer calls resolve rows under FORCE RLS); sc_app is
+# the runtime role (NOBYPASSRLS) with only DML on tables and EXECUTE on the definer functions.
+
+sc_nats_user: sc_app
+sc_postgres_user: sc_app
+sc_postgres_owner_user: sc_owner
+sc_clickhouse_user: sc_app
+
+# Lean v1: the live decision service (sc-decision) and its Valkey counter store are Phase 2.
+# Set to true only when deploying the Phase 2 live-decision topology.
+sc_enable_live_decision: false
+
+sc_connections:
+  DATABASE_URL: "postgres://{{ sc_postgres_user }}:{{ pg_app_password }}@{{ postgres_primary_ip }}:5432/merchant"
+  MIGRATION_DATABASE_URL: "postgres://{{ sc_postgres_owner_user }}:{{ pg_owner_password }}@{{ postgres_primary_ip }}:5432/merchant"
+  CLICKHOUSE_URL: "http://{{ hostvars[groups['clickhouse'][0]].private_ip }}:8123"
+  CLICKHOUSE_USER: "{{ sc_clickhouse_user }}"
+  CLICKHOUSE_PASSWORD: "{{ ch_app_password }}"
+  # yamllint disable-line rule:line-length
+  NATS_URL: "{% for h in groups['nats'] %}nats://{{ sc_nats_user }}:{{ nats_app_password }}@{{ hostvars[h].private_ip }}:4222{% if not loop.last %},{% endif %}{% endfor %}"
+  VALKEY_URL: "redis://:{{ valkey_password }}@{{ private_ip }}:6379"
+
+# Container paths for the IVT classifier lists (audit P0-02). The app role provisions the files
+# into sc_ivt_dir on the host and mounts that directory read-only into sc-collector only; these
+# keys appear solely in the collector's env allowlist below, so no other service receives them.
+sc_env_app_tier:
+  DATACENTER_CIDR_LIST_PATH: "{{ sc_ivt_dir }}/datacenter_cidrs.txt"
+  DATACENTER_ASN_LIST_PATH: "{{ sc_ivt_dir }}/datacenter_asns.txt"
+  BOT_UA_LIST_PATH: "{{ sc_ivt_dir }}/known_bots.txt"
+
+sc_env: "{{ sc_env_common | combine(sc_env_app_tier) | combine(sc_connections) | combine(sc_env_secret | default({})) }}"
+
+sc_services:
+  collector:
+    image: collector
+    port: 8081
+    data_dir: /var/lib/sc/spool
+    # Read-only host mounts beyond data_dir. The IVT list directory is collector-only so the
+    # classifier data never reaches the API, workers, or event-sink containers (audit P0-02).
+    extra_mounts:
+      - "{{ sc_ivt_dir }}:{{ sc_ivt_dir }}:ro"
+    env:
+      - APP_ENV
+      - OTEL_ENABLED
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - COLLECTOR_ADDR
+      - SPOOL_DIR
+      - NATS_URL
+      - NATS_EVENTS_STREAM
+      - DATACENTER_CIDR_LIST_PATH
+      - DATACENTER_ASN_LIST_PATH
+      - BOT_UA_LIST_PATH
+      - ALLOW_EMBEDDED_IVT_LISTS
+      - COLLECTOR_TRUST_PROXY_HEADERS
+      - RUST_LOG
+      - SENTRY_DSN
+  event-sink:
+    image: event-sink
+    port: null
+    data_dir: /var/lib/sc/archive
+    env:
+      - APP_ENV
+      - OTEL_ENABLED
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - NATS_URL
+      - NATS_EVENTS_STREAM
+      - CLICKHOUSE_URL
+      - CLICKHOUSE_DATABASE
+      - CLICKHOUSE_USER
+      - CLICKHOUSE_PASSWORD
+      - ARCHIVE_DIR
+      - ARCHIVE_PRUNE_ENABLED
+      - SINK_HEALTH_ADDR
+      - SINK_BATCH_SIZE
+      - SINK_FLUSH_INTERVAL_MS
+      - SINK_CONSUMER_NAME
+      - RUST_LOG
+      - SENTRY_DSN
+  api:
+    image: api
+    port: 8080
+    data_dir: /var/lib/sc/media
+    env:
+      - APP_ENV
+      - OTEL_ENABLED
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - API_ADDR
+      - DATABASE_URL
+      - CLICKHOUSE_URL
+      - CLICKHOUSE_DATABASE
+      - CLICKHOUSE_USER
+      - CLICKHOUSE_PASSWORD
+      - NATS_URL
+      - MEDIA_DIR
+      - TOKEN_ENCRYPTION_KEY
+      - DB_MAX_CONNECTIONS
+      - RESEND_API_KEY
+      - STRIPE_SECRET_KEY
+      - STRIPE_WEBHOOK_SECRET
+      - STRIPE_PRICE_ID_PRO
+      - MAIL_FROM
+      - PUBLIC_BASE_URL
+      - COLLECTOR_PUBLIC_URL
+      - CDN_DIR
+      - CDN_BASE_URL
+      - CDN_PUBLIC_BASE_URL
+      - R2_ACCOUNT_ID
+      - R2_BUCKET
+      - R2_ACCESS_KEY_ID
+      - R2_SECRET_ACCESS_KEY
+      - R2_JURISDICTION
+      - SHOPTET_CLIENT_ID
+      - SHOPTET_CLIENT_SECRET
+      - SHOPTET_REDIRECT_URI
+      - SHOPTET_API_BASE_URL
+      - SHOPTET_OAUTH_BASE_URL
+      - SHOPIFY_API_KEY
+      - SHOPIFY_API_SECRET
+      - SHOPIFY_API_VERSION
+      - SHOPIFY_REDIRECT_URI
+      - MCP_ISSUER
+      - MCP_RESOURCE_METADATA
+      - MCP_TOKENS_JSON
+      - MCP_ALLOWED_HOSTS
+      - AI_BASE_URL
+      - AI_API_KEY
+      - ADVISOR_MODEL
+      - RUST_LOG
+      - SENTRY_DSN
+  workers:
+    image: workers
+    port: null
+    data_dir: /var/lib/sc/cdn
+    # Writable host mount for scheduled-report artifacts (audit P1-09). The container rootfs is
+    # read-only, so EXPORT_DIR must point at this mount or every report write fails.
+    extra_mounts:
+      - "{{ sc_exports_dir }}:{{ sc_exports_dir }}:rw"
+    env:
+      - APP_ENV
+      - OTEL_ENABLED
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - DATABASE_URL
+      - CLICKHOUSE_URL
+      - CLICKHOUSE_DATABASE
+      - CLICKHOUSE_USER
+      - CLICKHOUSE_PASSWORD
+      - NATS_URL
+      - WORKER_EVENTS_STREAM
+      - CDN_DIR
+      - EXPORT_DIR
+      - TOKEN_ENCRYPTION_KEY
+      - WORKER_DB_MAX_CONNECTIONS
+      - CDN_BASE_URL
+      - CDN_PUBLIC_BASE_URL
+      - COLLECTOR_PUBLIC_URL
+      - R2_ACCOUNT_ID
+      - R2_BUCKET
+      - R2_ACCESS_KEY_ID
+      - R2_SECRET_ACCESS_KEY
+      - R2_JURISDICTION
+      - CLOUDFLARE_ZONE_ID
+      - CLOUDFLARE_API_TOKEN
+      - CLOUDFLARE_PURGE_TAGS
+      - SHOPTET_CLIENT_ID
+      - SHOPTET_CLIENT_SECRET
+      - SHOPTET_REDIRECT_URI
+      - SHOPTET_API_BASE_URL
+      - SHOPTET_OAUTH_BASE_URL
+      - SHOPTET_TEMPLATE_INCLUDE_URL
+      - SHOPTET_TEMPLATE_INCLUDE_AUTH_HEADER
+      - SHOPTET_CDN_LOADER_URL
+      - RESEND_API_KEY
+      - MAIL_FROM
+      - PACING_INTERVAL_SECS
+      - OUTBOX_INTERVAL_SECS
+      - BILLING_INTERVAL_SECS
+      - ATTRIBUTION_INTERVAL_SECS
+      - CATALOG_DRIFT_INTERVAL_SECS
+      - AUTOPILOT_ANOMALY_INTERVAL_SECS
+      - AUTOPILOT_FATIGUE_INTERVAL_SECS
+      - AUTOPILOT_HOLDOUT_INTERVAL_SECS
+      - AUTOPILOT_PRIOR_CTR_BP
+      - SLOT_HEALTH_INTERVAL_SECS
+      - WEEKLY_REPORT_INTERVAL_SECS
+      - SCHEDULED_REPORT_INTERVAL_SECS
+      - SIVT_STREAM_INTERVAL_SECS
+      - SIVT_NIGHTLY_INTERVAL_SECS
+      - SIVT_NIGHTLY_DELAY_SECS
+      - RUST_LOG
+      - SENTRY_DSN
+  decision:
+    image: decision
+    port: 8082
+    data_dir: null
+    env:
+      - APP_ENV
+      - OTEL_ENABLED
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - DECISION_ADDR
+      - VALKEY_URL
+      - VALKEY_TIMEOUT_MS

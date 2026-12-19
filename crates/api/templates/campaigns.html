@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Campaigns &middot; merchant{% endblock %}
+{% block content %}
+<h1>Campaigns</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<div class="card">
+  <h2>New campaign</h2>
+  <form method="post" action="/campaigns">
+    <div class="grid">
+      <div><label for="name">Name</label><input id="name" name="name" required></div>
+      <div><label for="shop_id">Shop</label>
+        <select id="shop_id" name="shop_id" required>
+          {% for shop in shops %}<option value="{{ shop.id }}">{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="kind">Kind</label>
+        <select id="kind" name="kind"><option value="house">House</option><option value="sponsor">Sponsor</option></select>
+      </div>
+      <div><label for="pricing_model">Pricing</label>
+        <select id="pricing_model" name="pricing_model"><option value="flat">Flat</option><option value="cpm">CPM</option><option value="cpc">CPC</option><option value="cpa">CPA</option></select>
+      </div>
+      <div><label for="budget_minor">Budget (minor units)</label><input id="budget_minor" name="budget_minor" type="number" min="0" value="0" required></div>
+      <div><label for="unit_rate_minor">Unit rate (minor units per click / per 1,000 viewables)</label><input id="unit_rate_minor" name="unit_rate_minor" type="number" min="0" value="0"></div>
+      <div><label for="currency">Currency</label><input id="currency" name="currency" maxlength="3" value="CZK" required></div>
+      <div><label for="overall_goal">Overall goal</label><input id="overall_goal" name="overall_goal" type="number" min="0"></div>
+      <div><label for="daily_goal">Daily goal</label><input id="daily_goal" name="daily_goal" type="number" min="0"></div>
+      <div><label for="paced">Paced</label><select id="paced" name="paced"><option value="false">No</option><option value="true">Yes</option></select></div>
+      <div><label for="advertiser_name">Advertiser (sponsor)</label><input id="advertiser_name" name="advertiser_name"></div>
+      <div><label for="payer_name">Paid for by (sponsor)</label><input id="payer_name" name="payer_name"></div>
+      <div><label for="href">Click-through URL</label><input id="href" name="href" placeholder="/kategorie/psi/"></div>
+    </div>
+    <p class="hint">A daily-only goal cannot be paced. Sponsor campaigns must name the advertiser and the payer (DSA).</p>
+    <p class="actions"><button type="submit">Create campaign</button></p>
+  </form>
+</div>
+{% if rows.is_empty() %}<p class="hint">No campaigns yet.</p>{% else %}
+<table>
+  <thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>Pricing</th><th>Budget</th><th>State</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>
+      <td>{{ row.id }}</td>
+      <td>{{ row.name }}</td>
+      <td>{{ row.kind }}</td>
+      <td>{{ row.pricing_model }}</td>
+      <td>{{ row.budget }}</td>
+      <td>{{ row.state }}</td>
+      <td class="actions">
+        <a href="/campaigns/{{ row.id }}/line-items">Line items</a>
+        {% if row.can_write %}{% for transition in row.transitions %}
+        <form method="post" action="/campaigns/{{ row.id }}/transition">
+          <input type="hidden" name="event" value="{{ transition.event }}">
+          <button type="submit">{{ transition.label }}</button>
+        </form>
+        {% endfor %}{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

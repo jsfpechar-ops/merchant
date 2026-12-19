@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Shops &middot; merchant{% endblock %}
+{% block content %}
+<h1>Shops</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<div class="card">
+  <h2>Add shop</h2>
+  <form method="post" action="/shops">
+    <div class="grid">
+      <div><label for="platform">Platform</label>
+        <select id="platform" name="platform"><option value="shoptet">Shoptet</option><option value="shopify">Shopify</option><option value="web_embed">Web embed</option></select>
+      </div>
+      <div><label for="external_id">External ID</label><input id="external_id" name="external_id" required></div>
+      <div><label for="time_zone">Time zone</label><input id="time_zone" name="time_zone" value="Europe/Prague" required></div>
+      <div><label for="currency">Currency</label><input id="currency" name="currency" maxlength="3" value="CZK" required></div>
+    </div>
+    <p class="actions"><button type="submit">Create shop</button></p>
+  </form>
+</div>
+{% if rows.is_empty() %}<p class="hint">No shops yet.</p>{% else %}
+<table>
+  <thead><tr>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+<div class="card">
+  <h2>Shop actions</h2>
+  <div class="grid">
+    <div>
+      <form method="post" action="/shops/kill-switch">
+        <label for="kill_shops">Shop</label>
+        <select id="kill_shops" name="shop_id">
+          {% for shop in shops %}<option value="{{ shop.id }}">{{ shop.label }}</option>{% endfor %}
+        </select>
+        <p class="actions"><button class="secondary" type="submit">Toggle kill switch</button></p>
+      </form>
+    </div>
+    <div>
+      <form method="post" action="/shops/publish">
+        <label for="publish_shops">Shop</label>
+        <select id="publish_shops" name="shop_id">
+          {% for shop in shops %}<option value="{{ shop.id }}">{{ shop.label }}</option>{% endfor %}
+        </select>
+        <p class="actions"><button type="submit">Request publish</button></p>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

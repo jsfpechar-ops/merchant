@@ -1,0 +1,17 @@
+/target
+/data
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+node_modules/
+sdk/dist/
+e2e/test-results/
+e2e/playwright-report/
+deploy/tofu/backend.hcl
+deploy/tofu/.terraform/
+deploy/tofu/*.tfstate
+deploy/tofu/*.tfstate.*
+deploy/tofu/crash.log

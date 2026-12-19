@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}merchant{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <strong>merchant</strong>
+  <nav>
+    <a href="/" {% if nav.active == "overview" %}class="active"{% endif %}>Overview</a>
+    <a href="/shops" {% if nav.active == "shops" %}class="active"{% endif %}>Shops</a>
+    <a href="/placements" {% if nav.active == "placements" %}class="active"{% endif %}>Placements</a>
+    <a href="/campaigns" {% if nav.active == "campaigns" %}class="active"{% endif %}>Campaigns</a>
+    <a href="/creatives" {% if nav.active == "creatives" %}class="active"{% endif %}>Banner Builder</a>
+    <a href="/reports/overview" {% if nav.active == "reports" %}class="active"{% endif %}>Reports</a>
+    <a href="/publishes" {% if nav.active == "publishes" %}class="active"{% endif %}>Publishes</a>
+    <a href="/sponsors" {% if nav.active == "sponsors" %}class="active"{% endif %}>Sponsors</a>
+    {% if !nav.embed_url.is_empty() %}<a href="{{ nav.embed_url }}" {% if nav.active == "embed" %}class="active"{% endif %}>Install / Embed</a>{% endif %}
+    <a href="/invoices" {% if nav.active == "invoices" %}class="active"{% endif %}>Invoices</a>
+    <a href="/billing" {% if nav.active == "billing" %}class="active"{% endif %}>Billing</a>
+    <a href="/traffic-quality" {% if nav.active == "traffic-quality" %}class="active"{% endif %}>Bot Shield</a>
+    <a href="/audit" {% if nav.active == "audit" %}class="active"{% endif %}>Audit Log</a>
+  </nav>
+  <span class="badge {% if nav.kill_switch %}warn{% else %}ok{% endif %}">
+    Kill switch {% if nav.kill_switch %}on{% else %}off{% endif %}
+  </span>
+  <span class="badge">tenant {{ nav.tenant_id }} &middot; {{ nav.role }}</span>
+  <form method="post" action="/auth/logout"><button class="secondary" type="submit">Logout</button></form>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

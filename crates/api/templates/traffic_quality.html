@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}Bot Shield &middot; merchant{% endblock %}
+{% block content %}
+<h1>Bot Shield</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<p class="hint">
+  Invalid traffic is labelled and kept, never thrown away: every event stays auditable and every
+  filter below can be explained to a sponsor. Waiting for the nightly re-scoring before a day is
+  billed is what keeps a late finding out of an invoice.
+</p>
+
+<form class="card" method="get" action="/traffic-quality">
+  <div class="grid">
+    <div>
+      <label for="shop">Shop</label>
+      <select id="shop" name="shop_id">
+        {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="days">Window (days)</label>
+      <input id="days" type="number" name="days" min="1" max="60" value="{{ days }}">
+    </div>
+  </div>
+  <button type="submit">Show window</button>
+</form>
+
+<section class="card">
+  <h2>Traffic composition</h2>
+  <table>
+    <thead><tr><th>Class</th><th>Events</th></tr></thead>
+    <tbody>
+      <tr><td>All events</td><td>{{ total_events }}</td></tr>
+      <tr><td>Valid (counted and billable)</td><td>{{ valid_events }}</td></tr>
+      <tr><td>GIVT (known crawler or data centre)</td><td>{{ givt_events }}</td></tr>
+      <tr><td>Suspect (flagged, never billed)</td><td>{{ suspect_events }}</td></tr>
+      <tr><td>Stale delivery</td><td>{{ stale_events }} &middot; {{ stale_share }} of all events</td></tr>
+      <tr><td>SIVT (behavioural)</td><td>{{ sivt_events }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>Clicks</h2>
+  <table>
+    <thead><tr><th>Measure</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Total clicks</td><td>{{ total_clicks }}</td></tr>
+      <tr><td>Confirmed clicks (landing within 60 s)</td><td>{{ confirmed_clicks }}</td></tr>
+      <tr><td>Confirmed share of clicks</td><td>{{ confirmed_share }}</td></tr>
+      <tr><td>Data-centre share of events</td><td>{{ datacenter_share }}</td></tr>
+      <tr><td>Honeypot hits</td><td>{{ honeypot_hits }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>General invalid traffic by signal</h2>
+  <table>
+    <thead><tr><th>Signal</th><th>Events</th></tr></thead>
+    <tbody>
+      {% for row in ivt_breakdown %}<tr><td>{{ row.label }}</td><td>{{ row.events }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>Sophisticated invalid traffic by rule</h2>
+  <table>
+    <thead><tr><th>Rule</th><th>Events</th></tr></thead>
+    <tbody>
+      {% for row in sivt_breakdown %}<tr><td>{{ row.label }}</td><td>{{ row.events }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="hint">
+    {{ labelled_events }} labelled events in total for this shop.
+    {% if sivt_complete %}Last night's re-scoring finished, so the previous day may be billed.
+    {% else %}Last night's re-scoring has not finished yet; the previous day is held back from billing.{% endif %}
+  </p>
+</section>
+
+<section class="card">
+  <h2>Allow-list</h2>
+  <p class="hint">
+    An address is hashed with the deployment's HMAC key before it is stored, so the raw address is
+    never written to the database or to a log. Use <code>ip_hash</code> for a single address, an
+    <code>asn</code> such as <code>AS24940</code> for a whole network, or a
+    <code>ua_substring</code> for a user agent.
+  </p>
+  <form method="post" action="/traffic-quality/allowlist">
+    <div class="grid">
+      <div>
+        <label for="allowlist-shop">Shop</label>
+        <select id="allowlist-shop" name="shop_id">
+          {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="entry_kind">Kind</label>
+        <select id="entry_kind" name="entry_kind">
+          <option value="ip_hash">ip_hash</option>
+          <option value="asn">asn</option>
+          <option value="ua_substring">ua_substring</option>
+        </select>
+      </div>
+      <div>
+        <label for="entry">Entry</label>
+        <input id="entry" name="entry" autocomplete="off" required>
+      </div>
+      <div>
+        <label for="label">Label</label>
+        <input id="label" name="label" placeholder="office, agency, monitoring">
+      </div>
+    </div>
+    <button type="submit">Add entry</button>
+  </form>
+
+  {% if allowlist.is_empty() %}
+  <p class="hint">No allow-list entries yet.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Kind</th><th>Stored digest</th><th>Label</th><th>Added by</th><th></th></tr></thead>
+    <tbody>
+      {% for entry in allowlist %}
+      <tr>
+        <td>{{ entry.entry_kind }}</td>
+        <td><code>{{ entry.entry_hash }}</code></td>
+        <td>{{ entry.label }}</td>
+        <td>{{ entry.created_by }}</td>
+        <td>
+          <form method="post" action="/traffic-quality/allowlist/{{ entry.id }}/delete">
+            <button class="secondary" type="submit">Remove</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

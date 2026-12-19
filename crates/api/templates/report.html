@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} &middot; merchant{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<div class="kpis">
+  {% for kpi in kpis %}
+  <div class="kpi"><div class="label">{{ kpi.label }}</div><div class="value">{{ kpi.value }}</div></div>
+  {% endfor %}
+</div>
+<form class="card" method="get" action="/reports/{{ report_slug }}">
+  <div class="grid">
+    <div><label for="from">From</label><input id="from" name="from" type="date" value="{{ from }}"></div>
+    <div><label for="to">To</label><input id="to" name="to" type="date" value="{{ to }}"></div>
+    <div><label for="ivt">Invalid traffic</label>
+      <select id="ivt" name="exclude_ivt">
+        <option value="true" {% if exclude_ivt %}selected{% endif %}>Excluded (clean only)</option>
+        <option value="false" {% if !exclude_ivt %}selected{% endif %}>Include</option>
+      </select>
+    </div>
+  </div>
+  <p class="actions"><button type="submit">Apply</button></p>
+</form>
+<div class="actions">
+  <a class="button" href="/api/v1/exports/reports/{{ report_slug }}?format=csv_cz_sk&amp;from={{ from }}&amp;to={{ to }}">Export CSV (Excel CZ/SK)</a>
+  <a class="button secondary" href="/api/v1/exports/reports/{{ report_slug }}?format=csv_rfc&amp;from={{ from }}&amp;to={{ to }}">Export RFC CSV</a>
+  <a class="button secondary" href="/api/v1/exports/reports/{{ report_slug }}?format=xlsx&amp;from={{ from }}&amp;to={{ to }}">Export XLSX</a>
+</div>
+{% if rows.is_empty() %}
+<p class="hint">No data for this range yet.</p>
+{% else %}
+<table>
+  <thead><tr>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

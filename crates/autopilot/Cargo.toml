@@ -1,0 +1,27 @@
+[package]
+name = "sc-autopilot"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+clickhouse.workspace = true
+sc-actions.workspace = true
+sc-core.workspace = true
+sc-db.workspace = true
+sc-analytics.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[[bin]]
+name = "sc-replay-ips"
+path = "src/bin/replay_ips.rs"

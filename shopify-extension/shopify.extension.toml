@@ -1,0 +1,11 @@
+# Shopify Theme App Extension: the storefront half of the connector.
+#
+# Two app blocks, no assets, no REST Admin calls. `blocks/placement.liquid` server-renders slide one
+# from the live product so the price is never stale and the box never shifts; `blocks/app-embed.liquid`
+# only loads the `sc.js` loader, which hydrates rotation and measurement and does nothing else.
+api_version = "2026-01"
+
+[[extensions]]
+type = "theme"
+name = "merchant"
+handle = "merchant"

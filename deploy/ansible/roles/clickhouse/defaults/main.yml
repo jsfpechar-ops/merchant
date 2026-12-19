@@ -1,0 +1,2 @@
+---
+clickhouse_data_mount: /srv/data

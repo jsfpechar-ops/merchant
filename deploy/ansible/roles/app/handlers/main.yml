@@ -1,0 +1,21 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart sc services
+  ansible.builtin.systemd:
+    name: "sc-{{ item }}"
+    state: restarted
+  loop: "{{ sc_services.keys() | list }}"
+  when: item != 'decision' or (sc_enable_live_decision | bool)
+
+- name: Restart cloudflared
+  ansible.builtin.systemd:
+    name: cloudflared
+    state: restarted
+
+- name: Restart valkey
+  ansible.builtin.systemd:
+    name: sc-valkey
+    state: restarted

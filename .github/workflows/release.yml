@@ -1,0 +1,381 @@
+name: release
+
+# Builds the five service images plus the commit-matched sc-migrate-ch migration image, pushes them
+# to GHCR by digest, generates SPDX SBOMs, signs every image with keyless cosign, then deploys the
+# application tier: staging automatically, production only after the `production` environment
+# approves it. The app play runs the ClickHouse migrate-and-verify gate (P0-03) before any app
+# service image is switched, so a missing or failed migration stops the release before app restart.
+#
+# Policy: only GitHub-owned actions (actions/*) are used, and every third-party CLI is downloaded
+# inside a run: step and verified against a pinned SHA-256. Third-party actions fail at startup
+# under this repository's Actions policy.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GIT_DEFAULT_HASH: sha256
+  SYFT_VERSION: "1.58.0"
+  SYFT_SHA256: "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8"
+  COSIGN_VERSION: "3.1.6"
+  COSIGN_SHA256: "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+  SOPS_VERSION: "3.13.3"
+  SOPS_SHA256: "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+  ANSIBLE_CORE_VERSION: "2.21.7"
+
+jobs:
+  build-and-sign:
+    name: build, sign (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - service: collector
+            dockerfile: deploy/docker/Dockerfile.collector
+          - service: event-sink
+            dockerfile: deploy/docker/Dockerfile.event-sink
+          - service: api
+            dockerfile: deploy/docker/Dockerfile.api
+          - service: workers
+            dockerfile: deploy/docker/Dockerfile.workers
+          - service: decision
+            dockerfile: deploy/docker/Dockerfile.decision
+          - service: migrate-ch
+            dockerfile: deploy/docker/Dockerfile.migrate-ch
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Install syft and cosign (checksum-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/syft.tar.gz "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  /tmp/syft.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/syft.tar.gz -C /tmp syft
+          sudo install -m 0755 /tmp/syft /usr/local/bin/syft
+          curl -fsSL -o /tmp/cosign "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  /tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 /tmp/cosign /usr/local/bin/cosign
+          syft version
+          cosign version
+
+      - name: Compute image coordinates
+        id: meta
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/${SERVICE}"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "version_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version_tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to GHCR with the run token
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Build the image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          set -euo pipefail
+          DOCKER_BUILDKIT=1 docker build \
+            --file "$DOCKERFILE" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --tag "${IMAGE}:${SHA_TAG}" \
+            .
+
+      - name: Push the image and record its digest
+        id: push
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE}:${SHA_TAG}"
+          if [ -n "${VERSION_TAG}" ]; then
+            docker tag "${IMAGE}:${SHA_TAG}" "${IMAGE}:${VERSION_TAG}"
+            docker push "${IMAGE}:${VERSION_TAG}"
+          fi
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${SHA_TAG}")"
+          digest="${ref##*@}"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${ref}"
+
+      - name: Generate the SPDX SBOM
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          SERVICE: ${{ matrix.service }}
+        run: syft "registry:${REF}" -o "spdx-json=sbom-${SERVICE}.spdx.json"
+
+      - name: Sign the image and attach the SBOM (keyless, GitHub OIDC)
+        env:
+          COSIGN_YES: "true"
+          REF: ${{ steps.push.outputs.ref }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          cosign sign "${REF}"
+          cosign attest --type spdxjson --predicate "sbom-${SERVICE}.spdx.json" "${REF}"
+
+      - name: Attach SLSA build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Upload the SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}
+          path: sbom-${{ matrix.service }}.spdx.json
+          retention-days: 30
+
+      - name: Publish the digest for the deploy jobs
+        env:
+          SERVICE: ${{ matrix.service }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p digests
+          printf '%s=%s\n' "$SERVICE" "$DIGEST" > "digests/${SERVICE}.txt"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-digest-${{ matrix.service }}
+          path: digests/${{ matrix.service }}.txt
+          retention-days: 30
+
+  deploy-staging:
+    name: deploy staging
+    needs: build-and-sign
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Download the image digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Install cosign, SOPS, and Ansible (checksum-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/cosign "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  /tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 /tmp/cosign /usr/local/bin/cosign
+          curl -fsSL -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+          python3 -m venv "${RUNNER_TEMP}/ansible-venv"
+          "${RUNNER_TEMP}/ansible-venv/bin/pip" install --quiet "ansible-core==${ANSIBLE_CORE_VERSION}"
+          "${RUNNER_TEMP}/ansible-venv/bin/ansible-galaxy" collection install -r deploy/ansible/requirements.yml
+
+      - name: Verify every image signature and digest
+        env:
+          IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r service digest; do
+            [ -n "$service" ] || continue
+            cosign verify "${IMAGE_PREFIX,,}/${service}@${digest}" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            echo "verified ${service} ${digest}"
+          done < <(cat "$RUNNER_TEMP"/digests/*.txt)
+
+      - name: Bring up the CI WireGuard peer
+        env:
+          WG_CONFIG: ${{ secrets.DEPLOY_WG_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WG_CONFIG}" ]; then
+            echo "::error::DEPLOY_WG_CONFIG is not set on the staging environment"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$WG_CONFIG" | sudo tee /etc/wireguard/ci.conf > /dev/null
+          sudo wg-quick up ci
+
+      - name: Deploy the application tier
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          ANSIBLE_INVENTORY_CONTENT: ${{ secrets.ANSIBLE_INVENTORY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="${RUNNER_TEMP}/sc"
+          mkdir -p "$work"
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$work/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
+          printf '%s\n' "$ANSIBLE_INVENTORY_CONTENT" > "$work/inventory.ini"
+          sops --decrypt deploy/secrets/staging.enc.yaml > "$work/secrets.yml"
+          python3 - "$RUNNER_TEMP/digests" "$work/digests.json" <<'PY'
+          import glob, json, sys
+          digests = {}
+          for path in glob.glob(sys.argv[1] + "/*.txt"):
+              with open(path) as fh:
+                  for line in fh:
+                      service, _, digest = line.strip().partition("=")
+                      if service:
+                          digests[service] = digest
+          with open(sys.argv[2], "w") as out:
+              json.dump({"sc_image_digests": digests}, out)
+          PY
+          cd deploy/ansible
+          ANSIBLE_HOST_KEY_CHECKING=true \
+          ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$work/known_hosts -o IdentityFile=$work/deploy_key -o IdentitiesOnly=yes" \
+          "${RUNNER_TEMP}/ansible-venv/bin/ansible-playbook" -i "$work/inventory.ini" playbook.yml --tags app \
+            -e @"$work/secrets.yml" -e @"$work/digests.json"
+      - name: Remove decrypted material
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/sc" || true
+
+      - name: Tear down the CI WireGuard peer
+        if: always()
+        run: sudo wg-quick down ci || true
+
+  deploy-production:
+    name: deploy production
+    needs: [build-and-sign, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Download the image digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Install cosign, SOPS, and Ansible (checksum-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/cosign "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  /tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 /tmp/cosign /usr/local/bin/cosign
+          curl -fsSL -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+          python3 -m venv "${RUNNER_TEMP}/ansible-venv"
+          "${RUNNER_TEMP}/ansible-venv/bin/pip" install --quiet "ansible-core==${ANSIBLE_CORE_VERSION}"
+          "${RUNNER_TEMP}/ansible-venv/bin/ansible-galaxy" collection install -r deploy/ansible/requirements.yml
+
+      - name: Verify every image signature and digest
+        env:
+          IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r service digest; do
+            [ -n "$service" ] || continue
+            cosign verify "${IMAGE_PREFIX,,}/${service}@${digest}" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            echo "verified ${service} ${digest}"
+          done < <(cat "$RUNNER_TEMP"/digests/*.txt)
+
+      - name: Bring up the CI WireGuard peer
+        env:
+          WG_CONFIG: ${{ secrets.DEPLOY_WG_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WG_CONFIG}" ]; then
+            echo "::error::DEPLOY_WG_CONFIG is not set on the production environment"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$WG_CONFIG" | sudo tee /etc/wireguard/ci.conf > /dev/null
+          sudo wg-quick up ci
+
+      - name: Deploy the application tier
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          ANSIBLE_INVENTORY_CONTENT: ${{ secrets.ANSIBLE_INVENTORY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="${RUNNER_TEMP}/sc"
+          mkdir -p "$work"
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$work/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
+          printf '%s\n' "$ANSIBLE_INVENTORY_CONTENT" > "$work/inventory.ini"
+          sops --decrypt deploy/secrets/prod.enc.yaml > "$work/secrets.yml"
+          python3 - "$RUNNER_TEMP/digests" "$work/digests.json" <<'PY'
+          import glob, json, sys
+          digests = {}
+          for path in glob.glob(sys.argv[1] + "/*.txt"):
+              with open(path) as fh:
+                  for line in fh:
+                      service, _, digest = line.strip().partition("=")
+                      if service:
+                          digests[service] = digest
+          with open(sys.argv[2], "w") as out:
+              json.dump({"sc_image_digests": digests}, out)
+          PY
+          cd deploy/ansible
+          ANSIBLE_HOST_KEY_CHECKING=true \
+          ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$work/known_hosts -o IdentityFile=$work/deploy_key -o IdentitiesOnly=yes" \
+          "${RUNNER_TEMP}/ansible-venv/bin/ansible-playbook" -i "$work/inventory.ini" playbook.yml --tags app \
+            -e @"$work/secrets.yml" -e @"$work/digests.json"
+
+      - name: Remove decrypted material
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/sc" || true
+
+      - name: Tear down the CI WireGuard peer
+        if: always()
+        run: sudo wg-quick down ci || true

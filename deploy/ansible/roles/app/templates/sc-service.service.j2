@@ -1,0 +1,30 @@
+# Managed by Ansible (roles/app). The image is pinned by digest; CI supplies the digest for each release.
+[Unit]
+Description=merchant {{ item.key }}
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+ExecStartPre=-/usr/bin/docker rm -f sc-{{ item.key }}
+ExecStartPre=/usr/bin/docker pull {{ sc_image_prefix }}/{{ item.value.image }}@{{ sc_image_digests[item.value.image] }}
+ExecStart=/usr/bin/docker run --rm --name sc-{{ item.key }} \
+  --network host \
+  --user 10001:10001 \
+  --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --env-file /etc/sc/{{ item.key }}.env \
+{% if item.value.data_dir %}
+  -v {{ item.value.data_dir }}:{{ item.value.data_dir }} \
+{% endif %}
+{% for mount in item.value.extra_mounts | default([]) %}
+  -v {{ mount }} \
+{% endfor %}
+  {{ sc_image_prefix }}/{{ item.value.image }}@{{ sc_image_digests[item.value.image] }}
+ExecStop=/usr/bin/docker stop sc-{{ item.key }}
+
+[Install]
+WantedBy=multi-user.target

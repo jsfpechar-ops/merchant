@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Billing &middot; merchant{% endblock %}
+{% block content %}
+<h1>Billing</h1>
+{% if !notice.is_empty() %}<div class="ok">{{ notice }}</div>{% endif %}
+{% if !stripe_notice.is_empty() %}<div class="error">{{ stripe_notice }}</div>{% endif %}
+<p class="hint">{{ platform_note }}</p>
+
+<section class="card">
+  <h2>Current plan and status</h2>
+  {% if has_subscription %}
+  <p><strong>Provider:</strong> {{ provider }}</p>
+  <p><strong>Plan:</strong> {{ plan_code }}</p>
+  <p><strong>Status:</strong> {{ status }}</p>
+  <p><strong>Current period end:</strong> {{ current_period_end }}</p>
+  {% else %}
+  <p><strong>Plan:</strong> {{ plan_code }}</p>
+  <p><strong>Status:</strong> {{ status }}</p>
+  <p class="hint">No paid subscription has been recorded for this tenant.</p>
+  {% endif %}
+</section>
+
+{% if standalone_web_embed %}
+  {% if stripe_configured %}
+    {% if can_manage %}
+<section class="card">
+  <h2>Stripe subscription</h2>
+  <p class="hint">Checkout and subscription management are hosted by Stripe. Shoptet and Shopify shops never use these forms.</p>
+  <form method="post" action="/billing/checkout">
+    <button type="submit">Upgrade</button>
+  </form>
+  <form method="post" action="/billing/portal">
+    <button class="secondary" type="submit">Manage Subscription</button>
+  </form>
+</section>
+    {% else %}
+<p class="hint">Only the tenant owner can upgrade or manage a subscription.</p>
+    {% endif %}
+  {% endif %}
+{% endif %}
+{% endblock %}

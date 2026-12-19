@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Managed by Ansible (roles/clickhouse). Nightly full BACKUP of the merchant database to R2.
+# Credentials are read from /etc/sc/clickhouse-backup.env (root-only). Runs as root from cron.
+# Neither the ClickHouse password nor the R2 credentials are passed on the command line, so they
+# never appear in process listings (`/proc/<pid>/cmdline`).
+set -euo pipefail
+
+umask 077
+# shellcheck source=/dev/null
+source /etc/sc/clickhouse-backup.env
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+target="{{ r2_endpoint }}/{{ r2_bucket_clickhouse_backups }}/clickhouse/${stamp}"
+
+tmp_cfg="$(mktemp /run/ch-backup-cfg.XXXXXX.xml)"
+trap 'rm -f "${tmp_cfg}"' EXIT
+
+cat > "${tmp_cfg}" <<EOF
+<config>
+  <user>${CH_BACKUP_USER}</user>
+  <password>${CH_BACKUP_PASSWORD}</password>
+</config>
+EOF
+
+clickhouse-client --config-file "${tmp_cfg}" <<EOF
+BACKUP DATABASE merchant TO S3('${target}', '${R2_ACCESS_KEY_ID}', '${R2_SECRET_ACCESS_KEY}');
+EOF
+
+echo "clickhouse backup completed: ${target}"

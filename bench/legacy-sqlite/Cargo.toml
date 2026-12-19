@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "bench-legacy-sqlite"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+rand = "0.8"
+
+[[bin]]
+name = "bench-sqlite"
+path = "src/main.rs"
+
+[[bin]]
+name = "bench-analytics"
+path = "src/analytics.rs"

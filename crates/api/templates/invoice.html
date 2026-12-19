@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Invoice {{ invoice_number }} &middot; merchant{% endblock %}
+{% block content %}
+<h1>Invoice {{ invoice_number }}</h1>
+<p class="hint">
+  Sponsor {{ sponsor_id }} &middot; {{ period_start }} to {{ period_end }} &middot; issued {{ issued_at }}
+</p>
+
+<section class="card">
+  <table>
+    <tbody>
+      <tr><td>Charges</td><td>{{ subtotal }}</td></tr>
+      <tr><td>Credits</td><td>{{ credits }}</td></tr>
+      <tr><td><strong>Total due</strong></td><td><strong>{{ total }}</strong></td></tr>
+    </tbody>
+  </table>
+  <p class="hint">Currency {{ currency }}. All amounts are integer minor units behind this view.</p>
+  <a class="button" href="/invoices/{{ invoice_id }}/export.csv">Download CSV</a>
+</section>
+
+<section class="card">
+  <h2>Lines</h2>
+  {% if lines.is_empty() %}
+  <p class="hint">This invoice carries no lines.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Kind</th><th>Reference</th><th>Description</th><th>Amount</th></tr></thead>
+    <tbody>
+      {% for line in lines %}
+      <tr>
+        <td>{{ line.line_kind }}</td>
+        <td><code>{{ line.reference_id }}</code></td>
+        <td>{{ line.description }}</td>
+        <td>{{ line.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

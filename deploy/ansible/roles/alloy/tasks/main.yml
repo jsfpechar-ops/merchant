@@ -1,0 +1,107 @@
+---
+- name: Install unzip for Alloy release archive
+  ansible.builtin.apt:
+    name: unzip
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create Alloy service user
+  ansible.builtin.user:
+    name: alloy
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Download pinned Grafana Alloy release
+  ansible.builtin.get_url:
+    url: "https://github.com/grafana/alloy/releases/download/v{{ alloy_version }}/alloy-linux-amd64.zip"
+    dest: "/tmp/alloy-{{ alloy_version }}.zip"
+    checksum: "sha256:{{ alloy_sha256 }}"
+    mode: "0600"
+
+- name: Extract Alloy binary from the verified archive
+  ansible.builtin.unarchive:
+    src: "/tmp/alloy-{{ alloy_version }}.zip"
+    dest: "/tmp/alloy-{{ alloy_version }}"
+    remote_src: true
+    creates: "/tmp/alloy-{{ alloy_version }}/alloy-linux-amd64"
+
+- name: Install Alloy binary
+  ansible.builtin.copy:
+    src: "/tmp/alloy-{{ alloy_version }}/alloy-linux-amd64"
+    dest: /usr/local/bin/alloy
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create Alloy directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: alloy
+    group: alloy
+    mode: "0750"
+  loop:
+    - /etc/alloy
+    - /var/lib/alloy
+
+- name: Render Alloy pipeline
+  ansible.builtin.template:
+    src: config.alloy.j2
+    dest: /etc/alloy/config.alloy
+    owner: root
+    group: alloy
+    mode: "0640"
+  notify: Restart alloy
+
+- name: Render Alloy environment with Grafana Cloud credentials
+  ansible.builtin.copy:
+    dest: /etc/alloy/alloy.env
+    owner: root
+    group: alloy
+    mode: "0640"
+    content: |
+      GRAFANA_CLOUD_OTLP_USER={{ grafana_cloud_otlp_user }}
+      GRAFANA_CLOUD_OTLP_TOKEN={{ grafana_cloud_otlp_token }}
+  no_log: true
+  notify: Restart alloy
+
+- name: Install Alloy systemd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/alloy.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Grafana Alloy (OTLP forwarder)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=alloy
+      Group=alloy
+      EnvironmentFile=/etc/alloy/alloy.env
+      ExecStart=/usr/local/bin/alloy run /etc/alloy/config.alloy --storage.path=/var/lib/alloy
+      Restart=on-failure
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+      StateDirectory=alloy
+
+      [Install]
+      WantedBy=multi-user.target
+  notify:
+    - Reload systemd
+    - Restart alloy
+
+- name: Enable and start Alloy
+  ansible.builtin.systemd:
+    name: alloy
+    enabled: true
+    state: started
+    daemon_reload: true

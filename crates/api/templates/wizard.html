@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Get started &middot; merchant{% endblock %}
+{% block content %}
+<h1>Get started</h1>
+<p class="hint">No placements yet. Pick the outcome you want and the dashboard will set up the matching format.</p>
+<div class="cards">
+  <a href="/placements?preset=hero_carousel"><strong>Promote a banner</strong><br><span class="hint">A hero carousel or strip with reserved space, so the page never jumps.</span></a>
+  <a href="/placements?preset=in_grid_sponsored"><strong>Auto-fill product carousel</strong><br><span class="hint">Sponsored product tiles built from your synced catalogue.</span></a>
+  <a href="/placements?preset=basket_sponsored"><strong>Sponsored placement</strong><br><span class="hint">A paid tile in the basket or on the product page, with the DSA label.</span></a>
+</div>
+{% endblock %}

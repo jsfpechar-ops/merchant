@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign in &middot; merchant</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main>
+  <h1>Sign in</h1>
+  <div class="card">
+    <form method="post" action="/auth/magic/consume">
+      <input type="hidden" name="token" value="{{ token }}">
+      <p class="hint">Confirm to finish signing in. The link works once and expires quickly.</p>
+      <button type="submit">Sign in</button>
+    </form>
+  </div>
+</main>
+</body>
+</html>

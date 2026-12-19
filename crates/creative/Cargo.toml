@@ -1,0 +1,17 @@
+[package]
+name = "sc-creative"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+sc-actions.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

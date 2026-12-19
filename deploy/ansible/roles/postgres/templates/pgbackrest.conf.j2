@@ -1,0 +1,27 @@
+# Managed by Ansible (roles/postgres). Repository is Cloudflare R2 (S3 API) in the EU region hint.
+# Keys and the cipher passphrase come from the SOPS-encrypted secrets file; never edit them here.
+[global]
+repo1-type=s3
+repo1-s3-endpoint={{ r2_endpoint | regex_replace('^https://', '') }}
+repo1-s3-bucket={{ r2_bucket_pgbackrest }}
+repo1-s3-region=auto
+repo1-s3-uri-style=path
+repo1-s3-key={{ r2_access_key_id }}
+repo1-s3-key-secret={{ r2_secret_access_key }}
+repo1-path=/pgbackrest
+repo1-retention-full=14
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass={{ pgbackrest_cipher_pass }}
+compress-type=zst
+process-max=2
+start-fast=y
+archive-async=y
+spool-path=/var/spool/pgbackrest
+log-path=/var/log/pgbackrest
+log-level-console=info
+log-level-file=detail
+
+[{{ postgres_stanza }}]
+pg1-path={{ postgres_data_dir }}
+pg1-port=5432
+pg1-user=postgres

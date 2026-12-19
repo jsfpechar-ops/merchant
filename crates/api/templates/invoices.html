@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Invoices &middot; merchant{% endblock %}
+{% block content %}
+<h1>Invoices</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<p class="hint">
+  An invoice is written once and never edited. A later correction, such as invalid traffic found
+  after the day was frozen, arrives as a separate credit line and never rewrites a frozen snapshot.
+</p>
+
+<form class="card" method="get" action="/invoices">
+  <div class="grid">
+    <div>
+      <label for="shop">Shop</label>
+      <select id="shop" name="shop_id">
+        {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+  <button type="submit">Show invoices</button>
+</form>
+
+{% if can_generate %}
+<form class="card" method="post" action="/invoices/generate">
+  <h2>Generate an invoice</h2>
+  <p class="hint">Totals come from the append-only billing ledger for that sponsor and period; re-generating the same period returns the existing invoice.</p>
+  <div class="grid">
+    <div>
+      <label for="gen-shop">Shop</label>
+      <select id="gen-shop" name="shop_id">
+        {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="sponsor">Sponsor id</label>
+      <input id="sponsor" name="sponsor_id" inputmode="numeric" required>
+    </div>
+    <div>
+      <label for="period_start">Period start</label>
+      <input id="period_start" type="date" name="period_start" required>
+    </div>
+    <div>
+      <label for="period_end">Period end</label>
+      <input id="period_end" type="date" name="period_end" required>
+    </div>
+  </div>
+  <button type="submit">Generate</button>
+</form>
+{% endif %}
+
+<section class="card">
+  <h2>Invoices</h2>
+  {% if invoices.is_empty() %}
+  <p class="hint">No invoices for this shop yet.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Number</th><th>Sponsor</th><th>Period</th><th>Charges</th><th>Credits</th><th>Total</th><th>Issued</th><th></th></tr></thead>
+    <tbody>
+      {% for invoice in invoices %}
+      <tr>
+        <td>{{ invoice.number }}</td>
+        <td>{{ invoice.sponsor_id }}</td>
+        <td>{{ invoice.period }}</td>
+        <td>{{ invoice.subtotal }}</td>
+        <td>{{ invoice.credits }}</td>
+        <td>{{ invoice.total }}</td>
+        <td>{{ invoice.issued_at }}</td>
+        <td>
+          <a href="/invoices/{{ invoice.id }}">View</a> &middot;
+          <a href="/invoices/{{ invoice.id }}/export.csv">CSV</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

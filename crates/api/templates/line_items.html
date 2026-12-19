@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Line items &middot; merchant{% endblock %}
+{% block content %}
+<h1>Line items <span class="hint">campaign {{ campaign_id }}</span></h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<div class="card">
+  <h2>New line item</h2>
+  <form method="post" action="/campaigns/{{ campaign_id }}/line-items">
+    <div class="grid">
+      <div><label for="placement_id">Placement</label>
+        <select id="placement_id" name="placement_id" required>
+          {% for item in placements %}<option value="{{ item.id }}">{{ item.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="tier">Tier (1 guaranteed &ndash; 4 remnant)</label>
+        <select id="tier" name="tier"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option></select>
+      </div>
+      <div><label for="weight">Weight</label><input id="weight" name="weight" type="number" min="1" value="1" required></div>
+      <div><label for="country">Country targeting</label>
+        <input id="country" name="country" maxlength="2" disabled>
+        <p class="hint">Country targeting requires Phase 2 live decisions.</p>
+      </div>
+      <div><label for="page_type">Page type (optional)</label><input id="page_type" name="page_type"></div>
+      <div><label for="uses_visitor_data">Uses visitor data</label>
+        <select id="uses_visitor_data" name="uses_visitor_data"><option value="false">No</option><option value="true">Yes</option></select>
+      </div>
+    </div>
+    <p class="actions"><button type="submit">Create line item</button></p>
+  </form>
+</div>
+{% if rows.is_empty() %}<p class="hint">No line items yet.</p>{% else %}
+<table>
+  <thead><tr>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endblock %}

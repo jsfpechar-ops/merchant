@@ -1,0 +1,23 @@
+# Managed by Ansible (roles/app). Runs as the image's valkey UID with the sc group for config access.
+[Unit]
+Description=Valkey (decision service counters)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=5
+ExecStartPre=-/usr/bin/docker rm -f sc-valkey
+ExecStartPre=/usr/bin/docker pull {{ valkey_image }}
+ExecStart=/usr/bin/docker run --rm --name sc-valkey \
+  --network host \
+  --user 999:999 --group-add 10001 \
+  --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -v /etc/sc/valkey.conf:/etc/valkey/valkey.conf:ro \
+  {{ valkey_image }} valkey-server /etc/valkey/valkey.conf
+ExecStop=/usr/bin/docker stop sc-valkey
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,94 @@
+---
+- name: Install hardening packages
+  ansible.builtin.apt:
+    name:
+      - ufw
+      - unattended-upgrades
+      - ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Enable unattended security upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+
+- name: Restrict unattended upgrades to security origins without automatic reboot
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52sc-unattended
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+- name: Kernel and network sysctl hardening
+  ansible.builtin.template:
+    src: sysctl-sc.conf.j2
+    dest: /etc/sysctl.d/99-sc-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload sysctl
+
+- name: Install sshd key-only drop-in
+  ansible.builtin.template:
+    src: sshd-sc.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-sc.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart sshd
+
+- name: Default-deny inbound firewall
+  community.general.ufw:
+    state: enabled
+    policy: deny
+    direction: incoming
+
+- name: Allow outbound traffic
+  community.general.ufw:
+    policy: allow
+    direction: outgoing
+
+- name: Allow SSH only on the WireGuard interface
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+    interface: wg0
+    direction: in
+
+- name: Allow public SSH only during the first bootstrap run
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+    direction: in
+    comment: bootstrap ssh, remove after WireGuard verified
+  when: hardening_ufw_allow_public_ssh | default(false) | bool
+
+- name: Allow the WireGuard listener on the ops hub
+  community.general.ufw:
+    rule: allow
+    port: "{{ wireguard_listen_port | string }}"
+    proto: udp
+    direction: in
+  when: inventory_hostname in groups['ops']
+
+- name: Allow the admin mesh to reach internal services on wg0 only
+  community.general.ufw:
+    rule: allow
+    src: "{{ wireguard_admin_cidr }}"
+    direction: in
+    interface: wg0
+  when: inventory_hostname in groups['ops']

@@ -1,0 +1,53 @@
+---
+# Full host configuration for one environment. Run order matters:
+# WireGuard first (admin path), then hardening (restricts sshd to wg0), then telemetry, then data
+# stores and app services. Every play is also tagged so CI can deploy only the app tier.
+
+- name: Private admin mesh
+  hosts: sc_hosts
+  become: true
+  tags: [wireguard]
+  roles:
+    - wireguard
+
+- name: Host hardening
+  hosts: sc_hosts
+  become: true
+  tags: [hardening]
+  roles:
+    - hardening
+
+- name: Telemetry forwarding
+  hosts: sc_hosts
+  become: true
+  tags: [alloy]
+  roles:
+    - alloy
+
+- name: NATS JetStream
+  hosts: nats
+  become: true
+  tags: [nats]
+  roles:
+    - nats
+
+- name: Postgres 17 primary and streaming replica
+  hosts: postgres
+  become: true
+  tags: [postgres]
+  roles:
+    - postgres
+
+- name: ClickHouse
+  hosts: clickhouse
+  become: true
+  tags: [clickhouse]
+  roles:
+    - clickhouse
+
+- name: Application tier (containers pinned by digest)
+  hosts: app
+  become: true
+  tags: [app]
+  roles:
+    - app

@@ -1,0 +1,306 @@
+---
+- name: Install Docker and tooling for the application tier
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - ca-certificates
+      - curl
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Enable Docker
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Log in to GHCR with a read-only pull token
+  ansible.builtin.shell: |
+    set -euo pipefail
+    printf '%s' "$GHCR_PULL_TOKEN" | docker login ghcr.io -u "$GHCR_PULL_USER" --password-stdin
+  args:
+    executable: /bin/bash
+  environment:
+    GHCR_PULL_USER: "{{ ghcr_pull_user }}"
+    GHCR_PULL_TOKEN: "{{ ghcr_pull_token }}"
+  no_log: true
+  changed_when: false
+
+- name: Create the service group and user with fixed IDs
+  ansible.builtin.group:
+    name: sc
+    gid: 10001
+    system: true
+
+- name: Create the service user with fixed UID
+  ansible.builtin.user:
+    name: sc
+    uid: 10001
+    group: sc
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create the configuration and data directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/sc, owner: root, group: sc, mode: "0750"}
+    - {path: /var/lib/sc, owner: sc, group: sc, mode: "0750"}
+    - {path: /var/lib/sc/spool, owner: sc, group: sc, mode: "0750"}
+    - {path: /var/lib/sc/archive, owner: sc, group: sc, mode: "0750"}
+    - {path: /var/lib/sc/media, owner: sc, group: sc, mode: "0750"}
+    - {path: /var/lib/sc/cdn, owner: sc, group: sc, mode: "0750"}
+    - {path: "{{ sc_exports_dir }}", owner: sc, group: sc, mode: "0750"}
+    - {path: "{{ sc_ivt_dir }}", owner: sc, group: sc, mode: "0750"}
+
+- name: Provision the IVT classifier lists into the host directory (audit P0-02)
+  ansible.builtin.copy:
+    dest: "{{ sc_ivt_dir }}/{{ item.file }}"
+    content: "{{ item.content if item.content else lookup('ansible.builtin.file', 'ivt/' + item.file) }}"
+    owner: sc
+    group: sc
+    mode: "0640"
+  loop:
+    - {file: datacenter_cidrs.txt, content: "{{ sc_ivt_datacenter_cidrs_content }}"}
+    - {file: datacenter_asns.txt, content: "{{ sc_ivt_datacenter_asns_content }}"}
+    - {file: known_bots.txt, content: "{{ sc_ivt_bot_uas_content }}"}
+  loop_control:
+    label: "{{ item.file }}"
+
+# P0-03 ClickHouse schema gate. Runs once, after the GHCR login and directory creation but before
+# any service env file, unit, or restart is touched, so a failed or missing migration stops the
+# release before the new app images go live. The migration image is built from the same commit as
+# the app images and pinned by the digest CI supplies, so schema and code can never drift apart.
+
+- name: Ensure the commit-matched migrate-ch image digest was supplied for the schema gate
+  ansible.builtin.assert:
+    that:
+      - sc_image_digests['migrate-ch'] is defined
+    fail_msg: "sc_image_digests['migrate-ch'] is missing; the release must build and supply the commit-matched sc-migrate-ch image digest before the app tier rolls out"
+  run_once: true
+
+- name: Store the ClickHouse migration credential readable only by root
+  ansible.builtin.copy:
+    dest: /etc/sc/clickhouse-migrate.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      CLICKHOUSE_URL={{ sc_connections.CLICKHOUSE_URL }}
+      CLICKHOUSE_DATABASE={{ sc_env_common.CLICKHOUSE_DATABASE }}
+      CLICKHOUSE_USER=sc_migrate
+      CLICKHOUSE_PASSWORD={{ ch_migration_password }}
+      OTEL_ENABLED=false
+  no_log: true
+  run_once: true
+
+- name: Store the ClickHouse runtime credential for schema verification readable only by root
+  ansible.builtin.copy:
+    dest: /etc/sc/clickhouse-verify.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      CLICKHOUSE_URL={{ sc_connections.CLICKHOUSE_URL }}
+      CLICKHOUSE_DATABASE={{ sc_env_common.CLICKHOUSE_DATABASE }}
+      CLICKHOUSE_USER={{ sc_clickhouse_user }}
+      CLICKHOUSE_PASSWORD={{ ch_app_password }}
+  no_log: true
+  run_once: true
+
+- name: Apply commit-matched ClickHouse migrations before any app image switch
+  ansible.builtin.command: >
+    /usr/bin/docker run --rm --network host
+    --env-file /etc/sc/clickhouse-migrate.env
+    {{ sc_image_prefix }}/migrate-ch@{{ sc_image_digests['migrate-ch'] }}
+  run_once: true
+  changed_when: false
+
+- name: Verify events, agg_hourly and the agg_hourly_mv materialized view before promotion
+  ansible.builtin.shell: |
+    set -euo pipefail
+    # shellcheck source=/dev/null
+    source /etc/sc/clickhouse-verify.env
+    found="$(
+      printf 'user = "%s:%s"\n' "${CLICKHOUSE_USER}" "${CLICKHOUSE_PASSWORD}" |
+        curl -fsS --config - "${CLICKHOUSE_URL}/?database=${CLICKHOUSE_DATABASE}" \
+          --data-binary "SELECT count() FROM system.tables WHERE database = '${CLICKHOUSE_DATABASE}' AND (name IN ('events', 'agg_hourly') OR (name = 'agg_hourly_mv' AND engine = 'MaterializedView'))"
+    )"
+    if [ "${found}" != "3" ]; then
+      echo "ClickHouse schema gate FAILED: expected events, agg_hourly and the agg_hourly_mv materialized view in database ${CLICKHOUSE_DATABASE}; found ${found}/3" >&2
+      exit 1
+    fi
+    echo "ClickHouse schema gate passed: events, agg_hourly and agg_hourly_mv present in ${CLICKHOUSE_DATABASE}"
+  args:
+    executable: /bin/bash
+  run_once: true
+  changed_when: false
+
+- name: Render per-service environment files with only the keys each service needs
+  ansible.builtin.template:
+    src: sc-service.env.j2
+    dest: "/etc/sc/{{ item.key }}.env"
+    owner: root
+    group: sc
+    mode: "0640"
+  loop: "{{ sc_services | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: item.key != 'decision' or (sc_enable_live_decision | bool)
+  no_log: true
+  notify: Restart sc services
+
+- name: Install a systemd unit per service, pinned by image digest
+  ansible.builtin.template:
+    src: sc-service.service.j2
+    dest: "/etc/systemd/system/sc-{{ item.key }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ sc_services | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: item.key != 'decision' or (sc_enable_live_decision | bool)
+  notify:
+    - Reload systemd
+    - Restart sc services
+
+- name: Create the cloudflared system user
+  ansible.builtin.user:
+    name: cloudflared
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Download the pinned cloudflared binary
+  ansible.builtin.get_url:
+    url: "https://github.com/cloudflare/cloudflared/releases/download/{{ cloudflared_version }}/cloudflared-linux-amd64"
+    dest: /usr/local/bin/cloudflared
+    checksum: "sha256:{{ cloudflared_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Store the Cloudflare Tunnel token readable only by the connector user
+  ansible.builtin.copy:
+    dest: /etc/sc/cloudflared.env
+    owner: root
+    group: cloudflared
+    mode: "0640"
+    content: |
+      TUNNEL_TOKEN={{ cloudflared_tunnel_token }}
+  no_log: true
+  notify: Restart cloudflared
+
+- name: Install the cloudflared systemd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cloudflared.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Cloudflare Tunnel connector for merchant
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=cloudflared
+      Group=cloudflared
+      EnvironmentFile=/etc/sc/cloudflared.env
+      ExecStart=/usr/local/bin/cloudflared --no-autoupdate --metrics 127.0.0.1:20241 tunnel run
+      Restart=on-failure
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+  notify:
+    - Reload systemd
+    - Restart cloudflared
+
+- name: Render the Valkey configuration bound to the private address
+  ansible.builtin.template:
+    src: valkey.conf.j2
+    dest: /etc/sc/valkey.conf
+    owner: root
+    group: sc
+    mode: "0640"
+  when: sc_enable_live_decision | bool
+  no_log: true
+  notify: Restart valkey
+
+- name: Install the Valkey systemd unit
+  ansible.builtin.template:
+    src: valkey.service.j2
+    dest: /etc/systemd/system/sc-valkey.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: sc_enable_live_decision | bool
+  notify:
+    - Reload systemd
+    - Restart valkey
+
+- name: Allow Valkey traffic from the private network only
+  community.general.ufw:
+    rule: allow
+    src: "{{ sc_private_network_cidr }}"
+    port: "6379"
+    proto: tcp
+    direction: in
+  when: sc_enable_live_decision | bool
+
+- name: Preflight the collector IVT datacenter CIDR list before rollout (audit P0-02)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    python3 - "{{ sc_ivt_dir }}/datacenter_cidrs.txt" "{{ sc_ivt_min_production_prefixes }}" "{{ sc_env_common.APP_ENV }}" <<'PY'
+    import ipaddress, sys
+    path, minimum, app_env = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    try:
+        with open(path) as fh:
+            lines = fh.readlines()
+    except OSError as exc:
+        print(f"IVT preflight: cannot read {path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    valid = 0
+    for line in lines:
+        token = line.split("#", 1)[0].split()
+        if not token:
+            continue
+        try:
+            ipaddress.ip_network(token[0], strict=False)
+            valid += 1
+        except ValueError:
+            continue
+    print(f"IVT preflight: {valid} valid CIDR prefixes in {path} (APP_ENV={app_env})")
+    if app_env.strip().lower() == "production" and valid < minimum:
+        print(
+            f"IVT preflight FAILED: APP_ENV=production requires >= {minimum} valid datacenter "
+            f"CIDR prefixes, found {valid} in {path}. Override sc_ivt_datacenter_cidrs_content "
+            "with a real dataset before rollout, or set ALLOW_EMBEDDED_IVT_LISTS=true to accept "
+            "degraded GIVT detection.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    PY
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Start the application services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ ['cloudflared'] + (['sc-valkey'] if (sc_enable_live_decision | bool) else []) + (sc_services.keys() | map('regex_replace', '^', 'sc-') | list | reject('equalto', 'sc-decision') | list if not (sc_enable_live_decision | bool) else sc_services.keys() | map('regex_replace', '^', 'sc-') | list) }}"

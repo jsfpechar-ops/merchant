@@ -1,0 +1,1436 @@
+{
+  "schema": 1,
+  "note": "Shoptet 3rd-generation template anchors. Each selector is a CSS selector list: the template-scoped hook first, then the generic Shoptet structural anchor of that page type, so a renamed template class degrades to the structural anchor instead of reserving nothing. Desktop heights scale with each template's horizontal layout; mobile is a single column and keeps the base height. Payment page types are absent by design (PCI DSS v4.0 6.4.3 / 11.6.1).",
+  "templates": {
+    "step": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-step .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 420,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-step .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-step .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 360,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-step .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 180,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-step .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 380,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-step .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-step .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-step .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-step .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 360,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-step .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-step .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 320,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-step .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-step .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 320,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-step .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-step .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 300,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-step .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "classic": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-classic .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-classic .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-classic .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-classic .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-classic .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 360,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-classic .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-classic .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 320,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-classic .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-classic .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-classic .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-classic .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 300,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-classic .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-classic .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 300,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-classic .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 100,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-classic .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 280,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-classic .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "techno": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-techno .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 450,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-techno .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-techno .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 390,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-techno .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 190,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-techno .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 410,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-techno .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-techno .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-techno .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-techno .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 390,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-techno .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-techno .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-techno .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-techno .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-techno .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-techno .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 320,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-techno .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "waltz": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-waltz .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 440,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-waltz .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-waltz .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-waltz .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 190,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-waltz .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-waltz .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-waltz .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-waltz .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-waltz .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-waltz .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-waltz .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-waltz .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-waltz .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-waltz .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-waltz .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-waltz .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "tango": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-tango .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 410,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-tango .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-tango .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-tango .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 180,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-tango .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-tango .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-tango .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-tango .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-tango .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-tango .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-tango .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-tango .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-tango .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-tango .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-tango .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 290,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-tango .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "samba": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-samba .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 390,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-samba .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-samba .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-samba .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-samba .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-samba .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-samba .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-samba .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-samba .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-samba .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-samba .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 290,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-samba .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-samba .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 290,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-samba .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 100,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-samba .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 280,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-samba .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "disco": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-disco .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 450,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-disco .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-disco .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 380,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-disco .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 190,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-disco .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-disco .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-disco .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 360,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-disco .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-disco .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 380,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-disco .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-disco .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-disco .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-disco .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-disco .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-disco .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 320,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-disco .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "soul": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-soul .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 430,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-soul .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-soul .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-soul .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 180,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-soul .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 390,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-soul .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-soul .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-soul .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-soul .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-soul .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-soul .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-soul .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-soul .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-soul .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-soul .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-soul .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "rock": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-rock .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-rock .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-rock .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-rock .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-rock .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 360,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-rock .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-rock .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-rock .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-rock .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-rock .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-rock .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-rock .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-rock .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 310,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-rock .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 110,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-rock .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 290,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-rock .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 140,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "pop": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-pop .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 460,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-pop .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-pop .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-pop .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 200,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-pop .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 420,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-pop .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-pop .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 370,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-pop .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 180,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-pop .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-pop .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-pop .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-pop .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-pop .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 350,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-pop .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-pop .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 330,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-pop .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    },
+    "echo": {
+      "home": {
+        "hero_carousel": {
+          "selector": "#content.template-echo .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 440,
+          "min_height_mobile_px": 240
+        },
+        "strip": {
+          "selector": "#content.template-echo .homepage-banner, #content .homepage-banner",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 120
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-echo .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 380,
+          "min_height_mobile_px": 360
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-echo .homepage-content, #content .homepage-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 190,
+          "min_height_mobile_px": 160
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "category": {
+        "hero_carousel": {
+          "selector": "#content.template-echo .category-header, #content .category-header",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 400,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-echo .category-header, #content .category-header",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 110
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-echo .products, #content .products",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 360,
+          "min_height_mobile_px": 340
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-echo .category-content, #content .category-content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 170,
+          "min_height_mobile_px": 150
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "product": {
+        "hero_carousel": {
+          "selector": "#content.template-echo .p-detail, #content .p-detail",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 380,
+          "min_height_mobile_px": 220
+        },
+        "strip": {
+          "selector": "#content.template-echo .p-detail, #content .p-detail",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 130,
+          "min_height_mobile_px": 108
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-echo .product-related, #content .product-related",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 320
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-echo .p-detail__buttons, #content .p-detail__buttons",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 150,
+          "min_height_mobile_px": 130
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      },
+      "cart": {
+        "hero_carousel": {
+          "selector": "#content.template-echo .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 340,
+          "min_height_mobile_px": 200
+        },
+        "strip": {
+          "selector": "#content.template-echo .cart-content, #content .cart-content",
+          "insert_position": "after_begin",
+          "min_height_desktop_px": 120,
+          "min_height_mobile_px": 100
+        },
+        "in_grid_sponsored": {
+          "selector": "#content.template-echo .cart-content, #content .cart-content",
+          "insert_position": "after_end",
+          "min_height_desktop_px": 320,
+          "min_height_mobile_px": 300
+        },
+        "basket_sponsored": {
+          "selector": "#content.template-echo .cart-summary, #content .cart-summary",
+          "insert_position": "before_begin",
+          "min_height_desktop_px": 160,
+          "min_height_mobile_px": 140
+        },
+        "honeypot": {
+          "selector": "#content",
+          "insert_position": "before_end",
+          "min_height_desktop_px": 0,
+          "min_height_mobile_px": 0
+        }
+      }
+    }
+  }
+}

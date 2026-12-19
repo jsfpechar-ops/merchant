@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-merchant}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-merchant}
+      POSTGRES_DB: ${POSTGRES_DB:-merchant}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-merchant} -d ${POSTGRES_DB:-merchant}"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.3-alpine
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-merchant}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-merchant}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-merchant}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - natsdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz | grep -q ok"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    profiles: ["phase2"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  lgtm:
+    image: grafana/otel-lgtm:latest
+    ports:
+      - "3000:3000"
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ../grafana/provisioning/dashboards/pipeline.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/merchant.yaml:ro
+      - ../grafana/dashboards:/etc/grafana/dashboards:ro
+      - ../grafana/alerts/pipeline.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/merchant-pipeline.yaml:ro
+
+volumes:
+  pgdata:
+  chdata:
+  natsdata:

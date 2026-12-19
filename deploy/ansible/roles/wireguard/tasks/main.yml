@@ -1,0 +1,23 @@
+---
+- name: Install WireGuard tools
+  ansible.builtin.apt:
+    name: wireguard-tools
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Render wg0 configuration
+  ansible.builtin.template:
+    src: wg0.conf.j2
+    dest: /etc/wireguard/wg0.conf
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart wg-quick
+
+- name: Enable and start the wg0 interface
+  ansible.builtin.systemd:
+    name: wg-quick@wg0
+    enabled: true
+    state: started

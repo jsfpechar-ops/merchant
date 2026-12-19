@@ -1,0 +1,37 @@
+{%- comment -%}
+  merchant loader block.
+
+  Loads the tiny `sc.js` loader once per page. The loader reads its own `src`, appends the immutable
+  content-hashed SDK build and stops there: no inline JSON, no shopper identifier, no cookie. If our
+  CDN is unreachable the script fails and the page keeps rendering, because every measurement and
+  every render is optional by design.
+{%- endcomment -%}
+
+{%- liquid
+  assign setup = shop.metafields.merchant.setup.value
+  assign cdn_base = block.settings.cdn_base | default: 'https://cdn.merchant.com'
+-%}
+
+{%- if setup != blank -%}
+  <script
+    async
+    src="{{ cdn_base }}/sc.js"
+    data-shop="{{ setup.shop_id | escape }}"
+  ></script>
+{%- endif -%}
+
+{% schema %}
+{
+  "name": "merchant",
+  "target": "body",
+  "settings": [
+    {
+      "type": "text",
+      "id": "cdn_base",
+      "label": "CDN base URL",
+      "default": "https://cdn.merchant.com",
+      "info": "Must match the CDN base configured on the placement block."
+    }
+  ]
+}
+{% endschema %}

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Sponsor proof report &middot; merchant{% endblock %}
+{% block content %}
+<h1>Sponsor proof report</h1>
+<p class="hint">
+  Read-only share link. Scope is locked to sponsor {{ sponsor_id }},
+  campaign {% if let Some(campaign_id) = campaign_id %}{{ campaign_id }}{% else %}all{% endif %},
+  {{ from }} to {{ to }}.
+</p>
+
+<div class="card">
+  <h2>Billed and filtered traffic</h2>
+  {% if rows.is_empty() %}
+  <p class="hint">No traffic was recorded in this scope and period.</p>
+  {% else %}
+  <table>
+    <thead><tr>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <p class="actions"><a href="/share/{{ token }}/export.csv">Download CSV</a></p>
+</div>
+
+<div class="card">
+  <h2>Why traffic was filtered</h2>
+  {% if reasons.is_empty() %}
+  <p class="hint">Every recorded event in this scope fell into a billed class.</p>
+  {% else %}
+  <ul>
+    {% for reason in reasons %}
+    <li><strong>{{ reason.0 }}</strong>: {{ reason.1 }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endblock %}

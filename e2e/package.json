@@ -1,0 +1,15 @@
+{
+  "name": "merchant-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Playwright matrix and Lighthouse budget gate for the Shoptet storefront SDK.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1",
+    "chrome-launcher": "1.2.1",
+    "lighthouse": "13.0.1"
+  }
+}

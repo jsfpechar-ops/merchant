@@ -1,0 +1,295 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  GIT_DEFAULT_HASH: sha256
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_DENY_VERSION: "0.22.2"
+  CARGO_DENY_SHA256: "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free runner disk space for Rust target cache
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-rust-debug0-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-debug0-v2-
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --workspace
+
+      - name: Check advisories, licenses, bans, and sources (cargo-deny)
+        run: |
+          set -euo pipefail
+          archive="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${archive}"
+          curl -fsSL "$url" -o "/tmp/${archive}"
+          echo "${CARGO_DENY_SHA256}  /tmp/${archive}" | sha256sum -c -
+          tar -xzf "/tmp/${archive}" -C /tmp --strip-components=1
+          /tmp/cargo-deny --all-features check
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: rust
+    env:
+      DATABASE_URL: postgres://merchant:merchant@127.0.0.1:5432/merchant
+      MIGRATION_DATABASE_URL: postgres://sc_owner:sc_owner_ci@127.0.0.1:5432/merchant
+      CLICKHOUSE_URL: http://127.0.0.1:8123
+      CLICKHOUSE_DATABASE: merchant
+      CLICKHOUSE_USER: merchant
+      CLICKHOUSE_PASSWORD: merchant
+      NATS_URL: nats://127.0.0.1:4222
+      OTEL_ENABLED: "false"
+      COLLECTOR_ADDR: 127.0.0.1:8081
+      TOKEN_ENCRYPTION_KEY: 8f3a1c5d7e9b0a2c4d6f8e0b1c3a5d7f9e1b3c5d7a9f0e2c4b6d8f0a1c3e5b7d
+      SPOOL_DIR: /tmp/sc-ci-spool
+      ARCHIVE_DIR: /tmp/sc-ci-archive
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free runner disk space for Docker images and Rust target cache
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-rust-debug0-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-debug0-v2-
+
+      - name: Start dev compose stack (Postgres, ClickHouse, NATS)
+        run: docker compose -f deploy/dev/docker-compose.yml up -d --wait postgres clickhouse nats
+
+      - name: Build pipeline binaries
+        run: cargo build -p sc-db -p sc-analytics -p sc-collector -p sc-event-sink -p collector-load -p sc-api -p sc-workers
+
+      - name: Provision Postgres roles (P0-01 production shape)
+        run: |
+          set -euo pipefail
+          docker compose -f deploy/dev/docker-compose.yml exec -T postgres \
+            psql -U merchant -d merchant -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE sc_owner LOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD 'sc_owner_ci';" \
+            -c "CREATE ROLE sc_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD 'sc_app_ci';" \
+            -c "ALTER DATABASE merchant OWNER TO sc_owner;"
+
+      - name: Run Postgres and ClickHouse migrations
+        run: |
+          ./target/debug/sc-migrate-pg
+          ./target/debug/sc-migrate-ch
+
+      - name: Verify Postgres RLS tenant isolation
+        run: cargo test -p sc-db -- --ignored --test-threads=1
+
+      - name: End-to-end 10,000-event pipeline and 5% deduplication test
+        run: |
+          set -euo pipefail
+          rm -rf "$SPOOL_DIR" "$ARCHIVE_DIR"
+          ./target/debug/sc-collector > /tmp/collector.log 2>&1 &
+          COLLECTOR_PID=$!
+          ./target/debug/sc-event-sink > /tmp/sink.log 2>&1 &
+          SINK_PID=$!
+          trap 'kill $COLLECTOR_PID $SINK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8081/healthz > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          ./target/debug/collector-load \
+            --url http://127.0.0.1:8081/v1/e \
+            --events 10000 \
+            --batch-size 20 \
+            --concurrency 16 \
+            --duplicate-rate 0.05
+
+          FOUND=0
+          for i in $(seq 1 30); do
+            DISTINCT_COUNT=$(curl -fsS -u "${CLICKHOUSE_USER}:${CLICKHOUSE_PASSWORD}" \
+              "${CLICKHOUSE_URL}/?database=${CLICKHOUSE_DATABASE}" \
+              --data-binary "SELECT uniqExact(event_id) FROM events" | tr -d '[:space:]')
+            echo "Attempt ${i}/30: distinct events in ClickHouse = ${DISTINCT_COUNT}"
+            if [ "${DISTINCT_COUNT}" = "10000" ]; then
+              FOUND=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "${FOUND}" != "1" ]; then
+            echo "Expected 10000 distinct events in ClickHouse within 30s"
+            cat /tmp/collector.log || true
+            cat /tmp/sink.log || true
+            exit 1
+          fi
+
+          AGG_SUM=$(curl -fsS -u "${CLICKHOUSE_USER}:${CLICKHOUSE_PASSWORD}" \
+            "${CLICKHOUSE_URL}/?database=${CLICKHOUSE_DATABASE}" \
+            --data-binary "SELECT sum(renders + viewables + clicks + add_to_carts) FROM agg_hourly" | tr -d '[:space:]')
+          echo "agg_hourly total counter sum = ${AGG_SUM}"
+          test "${AGG_SUM}" -ge 10000
+
+          PARQUET_COUNT=$(find "$ARCHIVE_DIR" -name '*.parquet' | wc -l)
+          echo "Parquet archive files written = ${PARQUET_COUNT}"
+          test "${PARQUET_COUNT}" -ge 1
+
+      - name: Verify ClickHouse report presets and tenant isolation
+        run: cargo test -p sc-analytics -- --ignored
+
+      - name: Verify verified-clean-traffic billing aggregation
+        run: cargo test -p sc-analytics --test billing_usage -- --ignored
+
+      - name: Verify every repository query against live Postgres
+        run: cargo test -p sc-db --test repos_full_coverage -- --ignored
+
+      - name: Verify dashboard API, streamed exports and cross-tenant isolation
+        run: cargo test -p sc-api -- --ignored
+
+      - name: Verify Shoptet webhook HMAC filter and streaming feed sync
+        run: cargo test -p sc-shoptet -- --ignored
+
+      - name: Verify setup compiler, outbox dispatcher and pacing loop end to end
+        run: cargo test -p sc-workers -- --ignored --test-threads=1
+
+      - name: Refuse to start the API with DEV_AUTH_BYPASS in production
+        run: |
+          set -euo pipefail
+          if APP_ENV=production DEV_AUTH_BYPASS=true ./target/debug/sc-api > /tmp/dev-bypass.log 2>&1; then
+            echo "sc-api must refuse to start with DEV_AUTH_BYPASS=true in production"
+            exit 1
+          fi
+          grep -q "DEV_AUTH_BYPASS" /tmp/dev-bypass.log
+
+      - name: Smoke test sc-api and sc-workers startup
+        run: |
+          set -euo pipefail
+          export APP_ENV=dev
+          export DEV_AUTH_BYPASS=false
+          export MEDIA_DIR=/tmp/sc-ci-media
+          export CDN_DIR=/tmp/sc-ci-cdn
+          export API_ADDR=127.0.0.1:8082
+          rm -rf "$MEDIA_DIR" "$CDN_DIR"
+          ./target/debug/sc-api > /tmp/api.log 2>&1 &
+          API_PID=$!
+          ./target/debug/sc-workers > /tmp/workers.log 2>&1 &
+          WORKERS_PID=$!
+          trap 'kill $API_PID $WORKERS_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8082/healthz > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8082/healthz
+          curl -fsS http://127.0.0.1:8082/readyz
+          grep -q "sc-workers running" /tmp/workers.log
+
+      - name: Tear down compose stack
+        if: always()
+        run: docker compose -f deploy/dev/docker-compose.yml down -v
+
+  e2e:
+    # Playwright 1.56.x does not support ubuntu-26.04 (which ubuntu-latest now maps to).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache the SDK build
+        uses: actions/cache@v6
+        with:
+          path: sdk/dist
+          key: ${{ runner.os }}-sdk-dist-${{ hashFiles('sdk/src/**', 'sdk/scripts/**', 'sdk/package.json') }}
+
+      - name: Build the readable SDK
+        working-directory: sdk
+        run: npm run build
+
+      - name: Install Playwright and Lighthouse
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run the Shoptet desktop and mobile matrix with the Lighthouse gate
+        working-directory: e2e
+        run: npx playwright test
+
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run SDK unit tests
+        working-directory: sdk
+        run: npm test
+      - name: Build readable SDK and enforce gzip size budget
+        working-directory: sdk
+        run: npm run build

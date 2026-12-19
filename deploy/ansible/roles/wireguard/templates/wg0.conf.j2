@@ -1,0 +1,32 @@
+# Managed by Ansible (roles/wireguard). Hub-and-spoke: the ops node is the hub and every other node
+# peers only with it. Admin devices reach nodes through the hub.
+[Interface]
+Address = {{ wg_address }}
+PrivateKey = {{ wg_private_keys[inventory_hostname] }}
+{% if inventory_hostname in groups['ops'] %}
+ListenPort = {{ wireguard_listen_port }}
+{% for h in groups['sc_hosts'] if h != inventory_hostname %}
+
+[Peer]
+# {{ h }}
+PublicKey = {{ hostvars[h].wg_public_key }}
+AllowedIPs = {{ hostvars[h].wg_address.split('/')[0] }}/32
+{% endfor %}
+{% for peer in wireguard_admin_peers %}
+
+[Peer]
+# admin: {{ peer.name }}
+PublicKey = {{ peer.public_key }}
+AllowedIPs = {{ peer.address }}
+{% endfor %}
+{% else %}
+{% for h in groups['ops'] %}
+
+[Peer]
+# hub: {{ h }}
+PublicKey = {{ hostvars[h].wg_public_key }}
+Endpoint = {{ hostvars[h].private_ip }}:{{ wireguard_listen_port }}
+AllowedIPs = {{ wireguard_admin_cidr }}
+PersistentKeepalive = 25
+{% endfor %}
+{% endif %}

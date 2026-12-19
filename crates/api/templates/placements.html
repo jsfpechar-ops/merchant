@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Placements &middot; merchant{% endblock %}
+{% block content %}
+<h1>Placements</h1>
+{% if shop_id > 0 %}<p><a class="button" href="/dashboard/shops/{{ shop_id }}/embed">Install / Embed code</a></p>{% endif %}
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+<div class="card">
+  <h2>New placement</h2>
+  <form method="post" action="/placements">
+    <div class="grid">
+      <div><label for="shop_id">Shop</label>
+        <select id="shop_id" name="shop_id" required>
+          {% for shop in shops %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="format">Format</label>
+        <select id="format" name="format">
+          {% for format in formats %}<option value="{{ format }}">{{ format }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="page_types">Page types (comma separated)</label><input id="page_types" name="page_types" value="home"></div>
+      <div><label for="preset">Anchor preset</label><input id="preset" name="preset" value="shoptet.step.home.top"></div>
+    </div>
+    <p class="actions"><button type="submit">Create placement</button></p>
+  </form>
+</div>
+{% if rows.is_empty() %}<p class="hint">No placements yet.</p>{% else %}
+<table>
+  <thead><tr>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endblock %}

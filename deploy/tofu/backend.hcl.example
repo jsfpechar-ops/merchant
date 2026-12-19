@@ -1,0 +1,7 @@
+# Copy to backend.hcl (git-ignored) and fill in. Then run:
+#   tofu init -backend-config=backend.hcl
+# The state object holds the Cloudflare tunnel secret, so this bucket must stay private.
+bucket   = "REPLACE_ME"
+endpoints = {
+  s3 = "https://REPLACE_ME_ACCOUNT_ID.r2.cloudflarestorage.com"
+}

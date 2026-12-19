@@ -1,0 +1,18 @@
+[package]
+name = "sc-ai"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+async-trait.workspace = true
+sc-core.workspace = true
+serde.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

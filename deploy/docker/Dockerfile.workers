@@ -1,0 +1,22 @@
+# sc-workers: sync, publish, attribution, roll-ups, billing and SIVT jobs. Non-HTTP, so distroless with no HEALTHCHECK.
+
+ARG RUST_VERSION=1.100
+
+FROM rust:${RUST_VERSION}-bookworm AS builder
+WORKDIR /src
+COPY . .
+# rust-toolchain.toml says channel=stable; removing it stops rustup downloading a second toolchain on top of the pinned builder image.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    rm -f rust-toolchain.toml \
+ && cargo build --release --locked --bin sc-workers \
+ && install -D -m 0755 target/release/sc-workers /out/usr/local/bin/sc-workers \
+ && install -d -m 0750 /out/var/lib/sc/cdn
+
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+COPY --from=builder /out/usr/local/bin/sc-workers /usr/local/bin/sc-workers
+COPY --from=builder --chown=10001:10001 /out/var/lib/sc/ /var/lib/sc/
+ENV CDN_DIR=/var/lib/sc/cdn
+USER 10001:10001
+WORKDIR /var/lib/sc
+ENTRYPOINT ["/usr/local/bin/sc-workers"]

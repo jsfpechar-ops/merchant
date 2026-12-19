@@ -1,0 +1,20 @@
+# Build context hygiene: keep secrets, local state, and unrelated trees out of every image build.
+.git
+.github
+.env
+.env.*
+**/node_modules
+node_modules
+**/target
+target
+/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+docs
+deploy
+e2e
+sdk
+shopify-extension
+carousel
+bench/legacy-sqlite

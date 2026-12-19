@@ -1,0 +1,23 @@
+# Known cloud & data-centre Autonomous System Numbers (ASNs).
+# Matched in memory against Cloudflare/proxy ASN headers; labelled `datacenter` (never auto-dropped).
+# Override at runtime via DATACENTER_ASN_LIST_PATH.
+16509 # Amazon AWS
+14618 # Amazon AWS
+15169 # Google LLC
+396982 # Google Cloud
+8075 # Microsoft Azure
+24940 # Hetzner Online
+16276 # OVH SAS
+14061 # DigitalOcean
+31898 # Oracle Cloud
+63949 # Akamai / Linode
+20473 # Vultr / Constant
+13335 # Cloudflare
+54113 # Fastly
+19551 # Incapsula / Imperva
+51167 # Contabo
+49505 # Selectel
+212238 # Datacamp / CDN77
+9009 # M247
+174 # Cogent
+60068 # Datacamp Limited

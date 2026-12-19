@@ -1,0 +1,272 @@
+openapi: 3.1.0
+info:
+  title: merchant Reporting API
+  version: "1.0.0"
+  summary: Structured, tenant-scoped reporting for merchant dashboards and scoped machine keys.
+  description: |
+    Every metric and dimension is an id in the versioned semantic layer (`crates/analytics/metrics.yaml`).
+    No endpoint accepts SQL, a ClickHouse column name or a filter fragment: an unknown id is a `422`
+    and no query is executed. The tenant always comes from the caller's session cookie or API key and
+    is bound as the first ClickHouse parameter, so a payload can never widen the scope.
+
+    Authentication is either the `sc_session` cookie issued by the dashboard or
+    `Authorization: Bearer <api_key>` with the `reports:read` scope. A revoked key returns `401`; a key
+    without the scope returns `403`.
+servers:
+  - url: https://api.merchant.example.eu
+    description: Production
+  - url: http://127.0.0.1:8080
+    description: Local development
+security:
+  - sessionCookie: []
+  - reportingApiKey: []
+paths:
+  /api/v1/reports/run:
+    post:
+      operationId: runReport
+      summary: Run a custom report
+      description: |
+        Compiles the spec through the semantic layer, runs the primary window and, when
+        `comparison` is set, the comparison window. Interactive runs are capped at 10,000 rows.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSpec"
+      responses:
+        "200":
+          description: Primary rows plus the comparison window, if one was requested.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportResult"
+        "401":
+          description: No session and no bearer key, or the key was revoked.
+        "403":
+          description: The API key does not carry the `reports:read` scope.
+        "422":
+          description: |
+            The spec is invalid: unknown metric or dimension, a non-filterable dimension, an
+            inverted range, a span above 400 days or an unknown comparison slug. No query ran.
+  /api/v1/reports/export.csv:
+    post:
+      operationId: exportReportCsv
+      summary: Export a custom report as CSV
+      description: |
+        Streams the same validated query as `text/csv` with `Content-Disposition: attachment`.
+        Cells are neutralised against spreadsheet formula injection by the shared export writer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSpec"
+      responses:
+        "200":
+          description: A CSV attachment.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "401":
+          description: No session and no bearer key, or the key was revoked.
+        "403":
+          description: The API key does not carry the `reports:read` scope.
+        "422":
+          description: Invalid spec, or more than 10,000 rows for a direct download.
+  /api/v1/reports/{report}:
+    get:
+      operationId: getStandardReport
+      summary: One of the six standard reports as JSON
+      parameters:
+        - name: report
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [overview, placements, campaigns, products, breakdown, data-quality]
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/ShopId"
+        - $ref: "#/components/parameters/ExcludeIvt"
+      responses:
+        "200":
+          description: Columns and rows for the standard report.
+        "401":
+          description: Authentication required.
+  /api/v1/exports/reports/{report}:
+    get:
+      operationId: exportStandardReport
+      summary: Export a standard report as CSV or XLSX
+      parameters:
+        - name: report
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/ShopId"
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [csv_cz_sk, csv_rfc, xlsx]
+            default: csv_cz_sk
+      responses:
+        "200":
+          description: A streamed CSV or XLSX attachment; the download is recorded in the audit log.
+        "401":
+          description: Authentication required.
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: sc_session
+    reportingApiKey:
+      type: http
+      scheme: bearer
+      description: SHA-256-hashed key with the `reports:read` scope; the raw value is shown once.
+  parameters:
+    From:
+      name: from
+      in: query
+      required: false
+      schema:
+        type: string
+        format: date
+    To:
+      name: to
+      in: query
+      required: false
+      schema:
+        type: string
+        format: date
+    ShopId:
+      name: shop_id
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int64
+    ExcludeIvt:
+      name: exclude_ivt
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: ["true", "false"]
+  schemas:
+    ReportSpec:
+      type: object
+      required: [metrics]
+      properties:
+        name:
+          type: string
+        shop_id:
+          type: integer
+          format: int64
+        metrics:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+          description: Metric ids from `metrics.yaml`; a raw SQL fragment is rejected with `422`.
+        dimensions:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+        filters:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportFilter"
+        from:
+          type: string
+          description: A `YYYY-MM-DD` date or an RFC 3339 timestamp.
+        to:
+          type: string
+        time_zone:
+          type: string
+          default: UTC
+        exclude_ivt:
+          type: boolean
+          default: true
+        limit:
+          type: integer
+          maximum: 10000
+          default: 10000
+        comparison:
+          type: string
+          enum: [previous_period, yoy]
+    ReportFilter:
+      type: object
+      required: [dimension, op, values]
+      properties:
+        dimension:
+          type: string
+          description: A filterable dimension id.
+        op:
+          type: string
+          enum: [eq, in]
+        values:
+          type: array
+          items:
+            type: string
+    ReportResult:
+      type: object
+      properties:
+        name:
+          type: [string, "null"]
+        tenant_id:
+          type: integer
+          format: int64
+        shop_id:
+          type: [integer, "null"]
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        time_zone:
+          type: string
+        exclude_ivt:
+          type: boolean
+        comparison_period:
+          type: [string, "null"]
+          enum: [previous_period, yoy, null]
+        columns:
+          type: array
+          items:
+            type: string
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        comparison:
+          type: [object, "null"]
+          properties:
+            period:
+              type: [string, "null"]
+            from:
+              type: string
+              format: date-time
+            to:
+              type: string
+              format: date-time
+            columns:
+              type: array
+              items:
+                type: string
+            rows:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+        actor:
+          type: string

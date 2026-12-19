@@ -1,0 +1,7 @@
+<!-- Managed by Ansible (roles/clickhouse). Hot data lives on the Hetzner volume, not the boot disk. -->
+<clickhouse>
+    <path>{{ clickhouse_data_mount }}/clickhouse/</path>
+    <tmp_path>{{ clickhouse_data_mount }}/clickhouse/tmp/</tmp_path>
+    <user_files_path>{{ clickhouse_data_mount }}/clickhouse/user_files/</user_files_path>
+    <format_schema_path>{{ clickhouse_data_mount }}/clickhouse/format_schemas/</format_schema_path>
+</clickhouse>
