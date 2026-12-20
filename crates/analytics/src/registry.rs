@@ -170,17 +170,17 @@ mod tests {
     }
 
     #[test]
-    fn roas_never_divides_revenue_by_revenue() {
+    fn billing_metrics_use_verified_spend_and_guard_zero_denominators() {
         let registry = registry().expect("registry");
+        for id in ["spend_minor", "cpm_minor", "cpc_minor", "cpa_minor", "roas"] {
+            let metric = registry.metric(id).expect("billing metric");
+            assert!(metric.events_expr.contains("spend.net_spend_minor"));
+            assert!(!metric.events_expr.contains("events.revenue_minor"));
+            assert!(!metric.label.contains("modelled"));
+        }
         let roas = registry.metric("roas").expect("roas");
-        assert_eq!(roas.events_expr.trim(), "0");
-        assert!(
-            !roas.events_expr.contains("revenue_minor"),
-            "roas must not fabricate a value from attributed revenue: {}",
-            roas.events_expr
-        );
-        assert!(roas
-            .description
-            .contains("Not available until ad spend is ingested"));
+        assert!(roas.events_expr.contains("spend.net_spend_minor <= 0"));
+        assert!(roas.events_expr.contains("0.0"));
+        assert!(roas.events_expr.contains("verified_revenue_minor"));
     }
 }
