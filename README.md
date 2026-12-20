@@ -27,7 +27,7 @@ The rules for writing code are in [`AGENTS.md`](AGENTS.md).
 | `crates/collector` | Axum `POST /v1/e` intake: validation, GIVT labelling, NATS JetStream publish + local disk spool |
 | `crates/event-sink` | Durable JetStream consumer: 10k/2s batching → ClickHouse (`ReplacingMergeTree`) + hourly Parquet archive |
 | `crates/db` | Postgres 17 SQLx migrations with enforced Row-Level Security (`app.tenant_id`) + tenant query helpers |
-| `crates/analytics` | ClickHouse client, versioned schema migrations (`events`, `agg_hourly`, `agg_hourly_mv`) |
+| `crates/analytics` | ClickHouse client, versioned schema migrations (`events`, `agg_hourly`, `agg_hourly_mv`, `billing_spend_daily`) |
 | `crates/telemetry` | Unified `tracing` + OpenTelemetry OTLP (traces/metrics/logs) + optional Sentry + pipeline metrics |
 | `crates/api`, `crates/workers` | Control-plane API and background worker service scaffolding (Steps 3–5) |
 | `crates/shoptet`, `crates/shopify`, `crates/web-embed` | Platform connector crates behind `sc-core` traits |

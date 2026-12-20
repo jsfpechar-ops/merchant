@@ -106,51 +106,49 @@ metrics:
     events_expr: "if(count() = 0, 0.0, 100.0 * countIf(events.traffic_class = 'stale') / count())"
 
   - id: spend_minor
-    label: Spend (minor units, modelled)
+    label: Spend (minor units)
     format: currency_minor
     description: >-
-      Modelled spend in integer minor units, derived from attributed purchase revenue on the events
-      table until the billing ledger is exposed as its own source in 05d. Modelled, never measured.
+      Verified net ad spend in integer minor units, synced from frozen billing snapshots and
+      append-only ledger credits into billing_spend_daily.
     agg_hourly_expr: null
-    events_expr: "sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1)"
+    events_expr: "toInt64(coalesce(spend.net_spend_minor, 0))"
 
   - id: cpm_minor
-    label: CPM (minor units, modelled)
+    label: CPM (minor units)
     format: currency_minor
     description: >-
-      Modelled spend per 1,000 viewable impressions in integer minor units, floor-rounded. Modelled
-      over `events.revenue_minor` until 05d exposes the ledger.
+      Verified net spend per 1,000 viewable impressions in integer minor units, floor-rounded;
+      zero when spend or viewables are zero.
     agg_hourly_expr: null
-    events_expr: "intDiv(1000 * sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1), greatest(1, uniqExactIf(events.impression_id, events.event_type = 'viewable')))"
+    events_expr: "if(spend.net_spend_minor <= 0 OR viewables = 0, toInt64(0), intDiv(1000 * spend.net_spend_minor, viewables))"
 
   - id: cpc_minor
-    label: CPC (minor units, modelled)
+    label: CPC (minor units)
     format: currency_minor
     description: >-
-      Modelled spend per confirmed click in integer minor units, floor-rounded. Modelled over
-      `events.revenue_minor` until 05d exposes the ledger.
+      Verified net spend per confirmed click in integer minor units, floor-rounded; zero when
+      spend or confirmed clicks are zero.
     agg_hourly_expr: null
-    events_expr: "intDiv(sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1), greatest(1, countIf(events.event_type = 'landing')))"
+    events_expr: "if(spend.net_spend_minor <= 0 OR confirmed_clicks = 0, toInt64(0), intDiv(spend.net_spend_minor, confirmed_clicks))"
 
   - id: cpa_minor
-    label: CPA (minor units, modelled)
+    label: CPA (minor units)
     format: currency_minor
     description: >-
-      Modelled spend per verified purchase in integer minor units, floor-rounded. Modelled over
-      `events.revenue_minor` until 05d exposes the ledger.
+      Verified net spend per verified order in integer minor units, floor-rounded; zero when spend
+      or verified orders are zero.
     agg_hourly_expr: null
-    events_expr: "intDiv(sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1), greatest(1, uniqExactIf(events.order_id, events.event_type = 'purchase' AND events.verified = 1)))"
+    events_expr: "if(spend.net_spend_minor <= 0 OR verified_orders = 0, toInt64(0), intDiv(spend.net_spend_minor, verified_orders))"
 
   - id: roas
-    label: ROAS (modelled)
+    label: ROAS
     format: ratio
     description: >-
-      Not available until ad spend is ingested: no verified cost column exists yet, so a return on
-      ad spend cannot be computed honestly and reports `0` instead of the fabricated 100 % that
-      dividing attributed revenue by itself produced. The metric keeps its id and format so a saved
-      report or a dashboard keeps its shape until the billing ledger becomes the real cost side.
+      Verified purchase revenue divided by verified net ad spend. Returns 0.0 whenever spend is
+      zero, never an infinite or fabricated return.
     agg_hourly_expr: null
-    events_expr: "0"
+    events_expr: "if(spend.net_spend_minor <= 0, 0.0, toFloat64(verified_revenue_minor) / toFloat64(spend.net_spend_minor))"
 
   - id: pacing_pct
     label: Delivery fill %

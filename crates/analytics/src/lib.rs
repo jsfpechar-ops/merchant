@@ -2,6 +2,7 @@
 
 pub mod attribution;
 pub mod billing_query;
+pub mod billing_spend;
 pub mod compiler;
 pub mod export;
 pub mod migrations;
