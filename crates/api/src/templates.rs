@@ -409,6 +409,73 @@ pub struct SponsorShareTemplate {
     pub token: String,
 }
 
+/// One tool call the Advisor made, as shown in the grounded answer card. `ok` and `error` are
+/// pre-rendered strings so the template stays logic-free.
+#[derive(Debug, Clone)]
+pub struct AdvisorToolCallView {
+    pub name: String,
+    pub ok: String,
+    pub error: String,
+}
+
+/// The grounded answer card on the Advisor page. Every field is plain text: Askama escapes all
+/// interpolations, so untrusted shop and product text can never become markup.
+#[derive(Debug, Clone)]
+pub struct AdvisorAnswerView {
+    pub answer: String,
+    pub grounded: bool,
+    pub degraded: bool,
+    pub blocked_numbers: Vec<String>,
+    pub disclosures: Vec<String>,
+    pub tool_calls: Vec<AdvisorToolCallView>,
+}
+
+#[derive(Template)]
+#[template(path = "advisor.html")]
+pub struct AdvisorTemplate {
+    pub nav: Nav,
+    pub shop_options: Vec<ShopOption>,
+    pub shop_id: String,
+    pub has_shops: bool,
+    pub ai_enabled: bool,
+    pub question: String,
+    pub answer: Option<AdvisorAnswerView>,
+    pub error: String,
+}
+
+/// One row in the recent `action_executions` table on the Autopilot page. `can_approve` and
+/// `can_undo` are computed by the handler from the record state and the session role, so the
+/// template never decides whether a mutation is allowed.
+#[derive(Debug, Clone)]
+pub struct ExecutionViewRow {
+    pub id: i64,
+    pub action_name: String,
+    pub risk_class: String,
+    pub actor: String,
+    pub state: String,
+    pub reason: String,
+    pub created_at: String,
+    pub can_approve: bool,
+    pub can_undo: bool,
+}
+
+#[derive(Template)]
+#[template(path = "autopilot.html")]
+pub struct AutopilotTemplate {
+    pub nav: Nav,
+    pub shop_options: Vec<ShopOption>,
+    pub shop_id: String,
+    pub has_shops: bool,
+    pub autonomy_level: String,
+    pub max_daily_medium_changes: String,
+    pub monthly_ai_budget_minor: String,
+    pub currency: String,
+    pub ai_spend_this_month: String,
+    pub can_write: bool,
+    pub executions: Vec<ExecutionViewRow>,
+    pub error: String,
+}
+
 #[derive(Template)]
 #[template(path = "billing.html")]
 pub struct BillingTemplate {

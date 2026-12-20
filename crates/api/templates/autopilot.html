@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Autopilot &middot; merchant{% endblock %}
+{% block content %}
+<h1>Autopilot Control Center</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+
+{% if !has_shops %}
+<div class="card">
+  <p class="hint">No shops yet. <a href="/shops">Connect your first shop</a> to configure Autopilot.</p>
+</div>
+{% else %}
+
+<div class="card">
+  <form method="get" action="/autopilot">
+    <div class="grid">
+      <div>
+        <label for="shop">Shop</label>
+        <select id="shop" name="shop_id">
+          {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <p class="actions"><button type="submit">Switch shop</button></p>
+  </form>
+</div>
+
+<section class="card">
+  <h2>Autonomy &amp; AI budget</h2>
+  <p class="hint">
+    AI spend this month: <strong>{{ ai_spend_this_month }}</strong> against a monthly budget of
+    <strong>{{ monthly_ai_budget_minor }}</strong> {{ currency }} (minor units).
+  </p>
+  {% if can_write %}
+  <form method="post" action="/autopilot/config">
+    <input type="hidden" name="shop_id" value="{{ shop_id }}">
+    <div class="grid">
+      <div>
+        <label for="autonomy_level">Autonomy level</label>
+        <select id="autonomy_level" name="autonomy_level">
+          <option value="advisor" {% if autonomy_level == "advisor" %}selected{% endif %}>Advisor (suggest only)</option>
+          <option value="copilot" {% if autonomy_level == "copilot" %}selected{% endif %}>Copilot (weekly review)</option>
+          <option value="autopilot" {% if autonomy_level == "autopilot" %}selected{% endif %}>Autopilot (auto-apply low risk)</option>
+        </select>
+      </div>
+      <div>
+        <label for="max_daily_medium_changes">Max daily medium changes (0&ndash;50)</label>
+        <input id="max_daily_medium_changes" type="number" name="max_daily_medium_changes"
+               min="0" max="50" value="{{ max_daily_medium_changes }}" required>
+      </div>
+      <div>
+        <label for="monthly_ai_budget_minor">Monthly AI budget (minor units, &ge; 0)</label>
+        <input id="monthly_ai_budget_minor" type="number" name="monthly_ai_budget_minor"
+               min="0" value="{{ monthly_ai_budget_minor }}" required>
+      </div>
+      <div>
+        <label for="currency">Currency (ISO-4217)</label>
+        <input id="currency" name="currency" value="{{ currency }}" maxlength="3" required>
+      </div>
+    </div>
+    <p class="actions"><button type="submit">Save configuration</button></p>
+  </form>
+  {% else %}
+  <table>
+    <tbody>
+      <tr><td>Autonomy level</td><td>{{ autonomy_level }}</td></tr>
+      <tr><td>Max daily medium changes</td><td>{{ max_daily_medium_changes }}</td></tr>
+      <tr><td>Monthly AI budget</td><td>{{ monthly_ai_budget_minor }} {{ currency }} (minor units)</td></tr>
+    </tbody>
+  </table>
+  <p class="hint">Your role is read-only; an owner, admin, editor or agency can change these settings.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Recent actions</h2>
+  {% if executions.is_empty() %}
+  <p class="hint">No actions recorded for this shop yet.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>ID</th><th>Action</th><th>Risk</th><th>Actor</th><th>State</th><th>Reason</th><th>When</th><th>Actions</th></tr>
+    </thead>
+    <tbody>
+      {% for row in executions %}
+      <tr>
+        <td>{{ row.id }}</td>
+        <td>{{ row.action_name }}</td>
+        <td>{{ row.risk_class }}</td>
+        <td>{{ row.actor }}</td>
+        <td>{{ row.state }}</td>
+        <td>{{ row.reason }}</td>
+        <td>{{ row.created_at }}</td>
+        <td class="actions">
+          {% if row.can_approve %}
+          <form method="post" action="/autopilot/executions/{{ row.id }}/approve">
+            <input type="hidden" name="shop_id" value="{{ shop_id }}">
+            <button type="submit">Approve</button>
+          </form>
+          {% endif %}
+          {% if row.can_undo %}
+          <form method="post" action="/autopilot/executions/{{ row.id }}/undo">
+            <input type="hidden" name="shop_id" value="{{ shop_id }}">
+            <button class="secondary" type="submit">Undo</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+{% endif %}
+{% endblock %}

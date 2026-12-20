@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Advisor &middot; merchant{% endblock %}
+{% block content %}
+<h1>Grounded Advisor</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+
+{% if !has_shops %}
+<div class="card">
+  <p class="hint">No shops yet. <a href="/shops">Connect your first shop</a> to ask the Advisor questions about it.</p>
+</div>
+{% else %}
+
+{% if ai_enabled %}
+<p class="badge ok">AI assistant enabled</p>
+{% else %}
+<div class="card">
+  <p class="hint">
+    The AI assistant is not configured in this deployment, so the Advisor is degraded. Reports and
+    Autopilot are unaffected. Every number the Advisor quotes comes from a tool result in this
+    conversation; invented figures are blocked.
+  </p>
+</div>
+{% endif %}
+
+<div class="card">
+  <form method="get" action="/advisor">
+    <div class="grid">
+      <div>
+        <label for="shop">Shop</label>
+        <select id="shop" name="shop_id">
+          {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <p class="actions"><button type="submit">Switch shop</button></p>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Ask a question</h2>
+  <form method="post" action="/advisor/ask">
+    <input type="hidden" name="shop_id" value="{{ shop_id }}">
+    <div class="grid">
+      <div>
+        <label for="question">Question</label>
+        <input id="question" name="question" value="{{ question }}" autocomplete="off" required
+               placeholder="Why did clicks drop last week?">
+      </div>
+    </div>
+    <p class="actions"><button type="submit" {% if !ai_enabled %}disabled{% endif %}>Ask the Advisor</button></p>
+  </form>
+</div>
+
+{% if let Some(answer) = answer %}
+<section class="card">
+  <h2>Answer</h2>
+  {% if answer.degraded %}
+  <p class="badge warn">Degraded: the AI provider was unavailable, so this is the availability notice, not a real answer.</p>
+  {% endif %}
+  {% if answer.grounded %}
+  <p class="badge ok">Grounded: every number below comes from a tool result.</p>
+  {% else %}
+  <p class="badge warn">Not fully grounded: some figures were blocked.</p>
+  {% endif %}
+  <p>{{ answer.answer }}</p>
+
+  {% if !answer.blocked_numbers.is_empty() %}
+  <h3>Blocked figures</h3>
+  <ul>
+    {% for number in answer.blocked_numbers %}<li>{{ number }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if !answer.disclosures.is_empty() %}
+  <h3>Disclosures</h3>
+  <ul>
+    {% for disclosure in answer.disclosures %}<li>{{ disclosure }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if !answer.tool_calls.is_empty() %}
+  <h3>Tool calls</h3>
+  <table>
+    <thead><tr><th>Tool</th><th>Result</th><th>Error</th></tr></thead>
+    <tbody>
+      {% for call in answer.tool_calls %}
+      <tr><td>{{ call.name }}</td><td>{{ call.ok }}</td><td>{{ call.error }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{% endif %}
+{% endblock %}

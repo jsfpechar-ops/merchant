@@ -125,6 +125,12 @@ pub trait ActionStore: Send + Sync {
         shop_id: i64,
     ) -> anyhow::Result<AutonomyConfig>;
 
+    async fn upsert_autonomy_config(
+        &self,
+        tenant: TenantId,
+        config: &AutonomyConfig,
+    ) -> anyhow::Result<()>;
+
     async fn medium_changes_last_24h(&self, tenant: TenantId, shop_id: i64) -> anyhow::Result<u32>;
 
     async fn append(&self, tenant: TenantId, row: NewExecution) -> anyhow::Result<i64>;
@@ -260,6 +266,37 @@ impl ActionStore for PostgresActionStore {
             config.currency = row.currency;
         }
         Ok(config)
+    }
+
+    async fn upsert_autonomy_config(
+        &self,
+        tenant: TenantId,
+        config: &AutonomyConfig,
+    ) -> anyhow::Result<()> {
+        let mut tx = sc_db::begin_tenant_tx(&self.pool, tenant).await?;
+        sqlx::query(
+            "INSERT INTO shop_autonomy_configs
+                (tenant_id, shop_id, autonomy_level, max_daily_medium_changes,
+                 monthly_ai_budget_minor, currency)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (shop_id) DO UPDATE SET
+                autonomy_level = EXCLUDED.autonomy_level,
+                max_daily_medium_changes = EXCLUDED.max_daily_medium_changes,
+                monthly_ai_budget_minor = EXCLUDED.monthly_ai_budget_minor,
+                currency = EXCLUDED.currency,
+                updated_at = NOW()
+             WHERE shop_autonomy_configs.tenant_id = $1",
+        )
+        .bind(tenant.as_i64())
+        .bind(config.shop_id)
+        .bind(config.level.as_str())
+        .bind(i64::from(config.max_daily_medium_changes))
+        .bind(config.monthly_ai_budget_minor)
+        .bind(&config.currency)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn medium_changes_last_24h(&self, tenant: TenantId, shop_id: i64) -> anyhow::Result<u32> {
@@ -520,6 +557,21 @@ impl ActionStore for MemoryActionStore {
             .unwrap_or_else(|| AutonomyConfig::default_for(tenant, shop_id)))
     }
 
+    async fn upsert_autonomy_config(
+        &self,
+        tenant: TenantId,
+        config: &AutonomyConfig,
+    ) -> anyhow::Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
+        state
+            .configs
+            .insert((tenant.as_i64(), config.shop_id), config.clone());
+        Ok(())
+    }
+
     async fn medium_changes_last_24h(&self, tenant: TenantId, shop_id: i64) -> anyhow::Result<u32> {
         let state = self
             .state
@@ -694,6 +746,58 @@ mod tests {
             .expect("append");
         assert_eq!(second, first + 1);
         assert_eq!(store.recent(tenant, 7, 10).await.expect("recent").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn upsert_autonomy_config_stores_and_updates_per_tenant() {
+        let tenant = TenantId(4);
+        let other_tenant = TenantId(9);
+        let store = MemoryActionStore::new(Utc::now());
+
+        let config = AutonomyConfig {
+            level: AutonomyLevel::Autopilot,
+            max_daily_medium_changes: 10,
+            monthly_ai_budget_minor: 5000,
+            currency: "EUR".to_string(),
+            ..AutonomyConfig::default_for(tenant, 7)
+        };
+        store
+            .upsert_autonomy_config(tenant, &config)
+            .await
+            .expect("upsert");
+
+        let loaded = store.autonomy_config(tenant, 7).await.expect("config");
+        assert_eq!(loaded.level, AutonomyLevel::Autopilot);
+        assert_eq!(loaded.max_daily_medium_changes, 10);
+        assert_eq!(loaded.monthly_ai_budget_minor, 5000);
+        assert_eq!(loaded.currency, "EUR");
+
+        let updated = AutonomyConfig {
+            level: AutonomyLevel::Advisor,
+            max_daily_medium_changes: 0,
+            monthly_ai_budget_minor: 0,
+            currency: "CZK".to_string(),
+            ..AutonomyConfig::default_for(tenant, 7)
+        };
+        store
+            .upsert_autonomy_config(tenant, &updated)
+            .await
+            .expect("upsert update");
+        let loaded = store.autonomy_config(tenant, 7).await.expect("config");
+        assert_eq!(loaded.level, AutonomyLevel::Advisor);
+        assert_eq!(loaded.max_daily_medium_changes, 0);
+        assert_eq!(loaded.currency, "CZK");
+
+        let other = store
+            .autonomy_config(other_tenant, 7)
+            .await
+            .expect("other tenant config");
+        assert_eq!(
+            other.level,
+            AutonomyLevel::Copilot,
+            "another tenant's config is unaffected"
+        );
+        assert_eq!(other.max_daily_medium_changes, 5);
     }
 
     #[tokio::test]
