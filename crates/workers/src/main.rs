@@ -121,9 +121,17 @@ async fn main() -> anyhow::Result<()> {
     let pacing_pool = pool.clone();
     let pacing_client = config.clickhouse.client();
     let pacing_interval = config.pacing_interval;
+    let pacing_valkey_url = config.valkey_url.clone();
     let pacing_shutdown = shutdown_rx.clone();
     let pacing_task = tokio::spawn(async move {
-        pacing::run_pacing_loop(pacing_pool, pacing_client, pacing_interval, pacing_shutdown).await;
+        pacing::run_pacing_loop(
+            pacing_pool,
+            pacing_client,
+            pacing_interval,
+            pacing_shutdown,
+            pacing_valkey_url,
+        )
+        .await;
     });
 
     let billing_pool = pool.clone();

@@ -38,6 +38,8 @@ The storefront never depends on this service. The SDK renders the pre-computed s
 
 `decision_source` is `decision` for a paid candidate and `fallback` for the house candidate. Other answers: `400 invalid_request`, `404 no_candidate` (unknown placement, or nothing eligible and no house candidate), `503 decision_unavailable` (Valkey timed out or failed). CORS mirrors `sc-collector`: `https:` and loopback origins are reflected, and `POST, OPTIONS` with `content-type` is allowed.
 
+Cloudflare's `CF-IPCountry` header supplies coarse country targeting. Only a normalized two-letter code is used; missing, malformed, `XX`, and `T1` values count as no country. The service never reads, stores, or logs the client IP address.
+
 ## Consent
 
 `visitor_id` is used only when `personal_data_allowed` is `true` **and** `consent_state` is `granted`. Otherwise it is ignored completely, including its format. Such a request still gets pacing, budget and holdout decisions, but:
@@ -50,7 +52,7 @@ The storefront never depends on this service. The SDK renders the pre-computed s
 
 Candidates of a placement are listed in priority order in the catalog. For each paid candidate, in order:
 
-1. Skip it unless its `page_types` and `categories` match the request (empty lists match everything).
+1. Skip it unless its `page_types`, `categories`, and `countries` match the request (empty lists match everything). Country matching uses the sanitized `CF-IPCountry` value; an explicitly targeted house fallback follows the same country rule.
 2. Skip it when the visitor's holdout bucket is below `holdout_bp`.
 3. Skip it when `strict_cap` is set, its caps need a visitor, and there is none.
 4. Skip it when `budget_minor > 0` and the spent counter has reached it.
@@ -83,7 +85,7 @@ Brand caps (`brand_cap_per_day`) share a per-visitor daily counter across all ca
 | `VALKEY_TIMEOUT_MS` | `40` | Per-request Valkey budget, clamped to 5–100 |
 | `DECISION_CATALOG_PATH` | unset | JSON placements. Unset means an empty catalog and every request answers `404` |
 
-The catalog file holds `{"placements":[{"tenant_id","shop_id","placement_id","candidates":[...]}]}`. Unknown fields are rejected, and so are zero ids, a `holdout_bp` above 10000, a negative budget, a `brand_cap_per_day` without a sponsor, a house fallback with budget or caps, and two house fallbacks in one placement.
+The catalog file holds `{"placements":[{"tenant_id","shop_id","placement_id","candidates":[...]}]}`. Unknown fields are rejected, and so are zero ids, a `holdout_bp` above 10000, a negative budget, a `brand_cap_per_day` without a sponsor, a house fallback with budget or caps, and two house fallbacks in one placement. `countries` defaults to empty; every supplied entry must be two ASCII letters and is normalized to uppercase.
 
 ## Telemetry
 

@@ -140,7 +140,7 @@ async fn readyz(State(state): State<DecisionState>) -> Response {
 )]
 async fn decide(State(state): State<DecisionState>, headers: HeaderMap, body: Bytes) -> Response {
     let started = Instant::now();
-    let mut response = match decide_inner(&state, &body).await {
+    let mut response = match decide_inner(&state, &headers, &body).await {
         Ok(answer) => {
             tracing::Span::current().record("outcome", "decision");
             Json(answer).into_response()
@@ -159,7 +159,24 @@ async fn decide(State(state): State<DecisionState>, headers: HeaderMap, body: By
     response
 }
 
-async fn decide_inner(state: &DecisionState, body: &[u8]) -> Result<DecideResponse, DecideError> {
+pub fn normalize_country_header(raw: Option<&str>) -> Option<String> {
+    let code = raw?;
+    if code.len() != 2 || !code.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    let normalized = code.to_ascii_uppercase();
+    if normalized == "XX" || normalized == "T1" {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+async fn decide_inner(
+    state: &DecisionState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<DecideResponse, DecideError> {
     let request: DecideRequest =
         serde_json::from_slice(body).map_err(|_| DecideError::InvalidRequest)?;
     validate(&request)?;
@@ -170,6 +187,11 @@ async fn decide_inner(state: &DecisionState, body: &[u8]) -> Result<DecideRespon
     }
 
     let visitor = consented_visitor(&request)?;
+    let country = normalize_country_header(
+        headers
+            .get("cf-ipcountry")
+            .and_then(|value| value.to_str().ok()),
+    );
     let key = PlacementKey {
         tenant_id: request.tenant_id,
         shop_id: request.shop_id,
@@ -185,6 +207,7 @@ async fn decide_inner(state: &DecisionState, body: &[u8]) -> Result<DecideRespon
         shop_id: request.shop_id,
         page_type: request.page_type,
         category: request.category.as_deref(),
+        country: country.as_deref(),
         visitor,
         holdout_subject: visitor.unwrap_or_else(Uuid::new_v4),
     };
@@ -303,6 +326,14 @@ mod tests {
     const VISITOR: &str = "0193c8a4-b211-7000-8000-000000000001";
 
     fn catalog_with_budget(budget_minor: i64) -> Arc<DecisionCatalog> {
+        catalog_with(budget_minor, Vec::new())
+    }
+
+    fn catalog_with_countries(countries: Vec<String>) -> Arc<DecisionCatalog> {
+        catalog_with(0, countries)
+    }
+
+    fn catalog_with(budget_minor: i64, countries: Vec<String>) -> Arc<DecisionCatalog> {
         let paid = Candidate {
             campaign_id: 200,
             line_item_id: 300,
@@ -321,6 +352,7 @@ mod tests {
             is_house_fallback: false,
             page_types: vec![],
             categories: vec![],
+            countries,
         };
         let house = Candidate {
             campaign_id: 0,
@@ -337,6 +369,7 @@ mod tests {
             is_house_fallback: true,
             page_types: vec![],
             categories: vec![],
+            countries: vec![],
         };
         let catalog = DecisionCatalog::from_placements(vec![PlacementConfig {
             tenant_id: 10,
@@ -391,13 +424,23 @@ mod tests {
         app: Router,
         payload: String,
     ) -> (StatusCode, HeaderMap, serde_json::Value) {
-        let request = Request::builder()
+        post_decide_with_country(app, payload, None).await
+    }
+
+    async fn post_decide_with_country(
+        app: Router,
+        payload: String,
+        country: Option<&str>,
+    ) -> (StatusCode, HeaderMap, serde_json::Value) {
+        let mut builder = Request::builder()
             .method("POST")
             .uri("/v1/decide")
             .header("content-type", "application/json")
-            .header("origin", "https://shop.example")
-            .body(Body::from(payload))
-            .expect("request");
+            .header("origin", "https://shop.example");
+        if let Some(country) = country {
+            builder = builder.header("cf-ipcountry", country);
+        }
+        let request = builder.body(Body::from(payload)).expect("request");
         let response = app.oneshot(request).await.expect("response");
         let status = response.status();
         let headers = response.headers().clone();
@@ -406,6 +449,60 @@ mod tests {
             .expect("body");
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
         (status, headers, json)
+    }
+
+    #[test]
+    fn country_headers_are_normalized_and_sanitized() {
+        assert_eq!(normalize_country_header(Some("cz")).as_deref(), Some("CZ"));
+        assert_eq!(normalize_country_header(Some("SK")).as_deref(), Some("SK"));
+        for raw in [
+            None,
+            Some(""),
+            Some("XX"),
+            Some("xx"),
+            Some("T1"),
+            Some("t1"),
+            Some("CZE"),
+            Some("C1"),
+            Some(" CZ"),
+            Some("CŻ"),
+        ] {
+            assert_eq!(normalize_country_header(raw), None, "input: {raw:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn country_header_controls_paid_and_house_selection() {
+        let store = Arc::new(MemoryCounterStore::default());
+        let app = router(DecisionState {
+            store,
+            catalog: catalog_with_countries(vec!["CZ".into(), "SK".into()]),
+            valkey_timeout: Duration::from_millis(40),
+            metrics: PipelineMetrics::new("sc-decision-test"),
+        });
+
+        for (country, expected_creative) in [
+            (Some("cz"), 400),
+            (Some("DE"), 401),
+            (None, 401),
+            (Some("XX"), 401),
+            (Some("T1"), 401),
+            (Some("CZE"), 401),
+        ] {
+            let (status, _, json) =
+                post_decide_with_country(app.clone(), body(serde_json::json!({})), country).await;
+            assert_eq!(status, StatusCode::OK, "country: {country:?}");
+            assert_eq!(
+                json["creative_id"], expected_creative,
+                "country: {country:?}"
+            );
+        }
+
+        let (untargeted_app, _store) = default_app();
+        let (status, _, json) =
+            post_decide_with_country(untargeted_app, body(serde_json::json!({})), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["creative_id"], 400);
     }
 
     #[tokio::test]

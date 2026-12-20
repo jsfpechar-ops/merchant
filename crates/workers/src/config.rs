@@ -36,6 +36,7 @@ pub struct WorkerConfig {
     pub nats_url: String,
     pub events_stream: String,
     pub pacing_interval: Duration,
+    pub valkey_url: Option<String>,
     pub outbox_interval: Duration,
     pub billing_interval: Duration,
     pub catalog_drift_interval: Duration,
@@ -73,6 +74,13 @@ fn sc_workers_mail_outbox_default() -> &'static str {
 
 fn var_or(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_string())
+}
+
+fn optional_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn secs_or(name: &str, default: u64) -> anyhow::Result<Duration> {
@@ -135,6 +143,7 @@ impl WorkerConfig {
             nats_url: var_or("NATS_URL", DEFAULT_NATS_URL),
             events_stream: var_or("WORKER_EVENTS_STREAM", DEFAULT_EVENTS_STREAM),
             pacing_interval: secs_or("PACING_INTERVAL_SECS", DEFAULT_PACING_INTERVAL_SECS)?,
+            valkey_url: optional_var("VALKEY_URL"),
             outbox_interval: secs_or("OUTBOX_INTERVAL_SECS", DEFAULT_OUTBOX_INTERVAL_SECS)?,
             billing_interval: secs_or("BILLING_INTERVAL_SECS", DEFAULT_BILLING_INTERVAL_SECS)?,
             attribution_interval: secs_or(
@@ -258,6 +267,20 @@ mod tests {
         assert_eq!(bp_or("SC_TEST_BP_OK", 200).ok(), Some(150));
         std::env::remove_var("SC_TEST_BP_GARBAGE");
         std::env::remove_var("SC_TEST_BP_OK");
+    }
+
+    #[test]
+    fn optional_valkey_url_ignores_unset_and_blank_values() {
+        std::env::remove_var("SC_TEST_VALKEY_URL");
+        assert_eq!(optional_var("SC_TEST_VALKEY_URL"), None);
+        std::env::set_var("SC_TEST_VALKEY_URL", "  ");
+        assert_eq!(optional_var("SC_TEST_VALKEY_URL"), None);
+        std::env::set_var("SC_TEST_VALKEY_URL", "  redis://127.0.0.1:6379  ");
+        assert_eq!(
+            optional_var("SC_TEST_VALKEY_URL").as_deref(),
+            Some("redis://127.0.0.1:6379")
+        );
+        std::env::remove_var("SC_TEST_VALKEY_URL");
     }
 
     #[test]

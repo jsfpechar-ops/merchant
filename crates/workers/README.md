@@ -15,6 +15,8 @@ the transactional outbox.
 | Attribution | `ATTRIBUTION_INTERVAL_SECS` (default 60 s) | Claims verified orders that still need attribution through `sc_pending_orders_for_attribution`, writes `attributed_orders` rows for the `click_7d` / `view_1d` models before moving the order's state (never holding a Postgres transaction across a ClickHouse call), reverses an attributed order into a higher-`version` `reversed = 1` row, and expires an order once the 7-day window closes with no match |
 | Billing close | `BILLING_INTERVAL_SECS` (default 3600 s) | Immutable daily `usage_snapshots` + `billing_ledger` close from ClickHouse `events FINAL`, billing strictly `traffic_class = 'valid'` (never `suspect`); a shop-day is due at `local midnight + BILLING_DAY_CLOSE_DELAY` (06:00 shop-local) and costs exactly one ClickHouse query, however many sponsors it has. Usage is split per campaign and priced at each campaign's own `unit_rate_minor` (`0008_`), discovered across tenants through `sc_billing_close_targets()` — never from configuration |
 
+When `VALKEY_URL` is set for `sc-workers`, each pacing tick also prices live campaigns' verified all-time ClickHouse viewables and confirmed clicks at their own integer rates, then writes `sc:spent:{tenant_id}:{campaign_id}` with a 24-hour TTL. Each connection or write is bounded to 100 ms; Valkey failures log a warning and never stop pacing. Unset or blank disables the sync and makes no Valkey connection.
+
 ## Outbox coalescing (brief `04b`)
 
 `dispatch_outbox_once` claims rows through `sc_claim_outbox_rows`, which evaluates both debounce
@@ -53,7 +55,8 @@ order; only a `product_rule` without the list falls back to the ranked in-stock 
 
 `DATABASE_URL`, `CLICKHOUSE_*`, `NATS_URL`, `CDN_DIR` (default `./data/cdn`),
 `WORKER_EVENTS_STREAM` (default `WORKER_EVENTS_V1`), `PACING_INTERVAL_SECS`,
-`OUTBOX_INTERVAL_SECS`, `COLLECTOR_PUBLIC_URL`. See `.env.example`.
+`OUTBOX_INTERVAL_SECS`, `COLLECTOR_PUBLIC_URL`, and optional `VALKEY_URL` for live campaign spend
+sync. See `.env.example`.
 
 ## How to run
 
