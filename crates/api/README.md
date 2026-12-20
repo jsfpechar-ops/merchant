@@ -28,6 +28,8 @@ and streamed CSV/XLSX exports over the `sc-db` repositories and the `sc-analytic
 | `POST` | `/v1/webhooks/shoptet` | HMAC-verified platform webhooks, including `addon:uninstall` teardown |
 | `POST` | `/v1/webhooks/stripe` | Signature-verified Checkout and subscription events, applied idempotently |
 
+Line-item country targeting accepts comma-separated two-letter ISO-3166 alpha-2 codes and stores them as an uppercase `targeting.country` array. Empty input omits the key; malformed codes answer `400`. Country matching is evaluated when Phase 2 live decisions are enabled.
+
 ## Security invariants
 
 - The tenant is derived **only** from the opaque `sc_session` cookie, resolved through

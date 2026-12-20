@@ -47,6 +47,42 @@ fn bad_field(message: impl Into<String>) -> ApiError {
     ApiError::bad_request(message)
 }
 
+fn parse_countries(raw: Option<&str>) -> ApiResult<Vec<String>> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    raw.split(',')
+        .map(|token| {
+            let code = token.trim();
+            if code.len() != 2 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
+                return Err(bad_field(
+                    "country must be a comma-separated list of 2-letter ISO-3166 alpha-2 codes",
+                ));
+            }
+            Ok(code.to_ascii_uppercase())
+        })
+        .collect()
+}
+
+fn line_item_targeting(
+    form: &LineItemForm,
+) -> ApiResult<serde_json::Map<String, serde_json::Value>> {
+    let mut targeting = serde_json::Map::new();
+    let countries = parse_countries(form.country.as_deref())?;
+    if !countries.is_empty() {
+        targeting.insert("country".to_string(), json!(countries));
+    }
+    if let Some(page_type) = form
+        .page_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        targeting.insert("page_type".to_string(), json!(page_type));
+    }
+    Ok(targeting)
+}
+
 pub async fn index(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Response> {
     let shops = shops_for(&state, ctx.tenant_id).await?;
     let placements = placements::list_placements(&state.pool, ctx.tenant_id)
@@ -752,6 +788,7 @@ pub async fn create_line_item(
 ) -> ApiResult<Response> {
     require_write(&ctx)?;
 
+    let targeting = line_item_targeting(&form)?;
     let campaign = campaigns::get_campaign(&state.pool, ctx.tenant_id, campaign_id)
         .await
         .map_err(|error| ApiError::internal("load campaign", error))?
@@ -773,24 +810,6 @@ pub async fn create_line_item(
         .unwrap_or(1);
     if weight <= 0 {
         return Err(ApiError::unprocessable("weight must be positive"));
-    }
-
-    let mut targeting = serde_json::Map::new();
-    if let Some(country) = form
-        .country
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        targeting.insert("country".to_string(), json!(country.to_ascii_uppercase()));
-    }
-    if let Some(page_type) = form
-        .page_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        targeting.insert("page_type".to_string(), json!(page_type));
     }
 
     crate::actions::gate(
@@ -839,6 +858,53 @@ pub async fn create_line_item(
 mod tests {
     use super::*;
     use askama::Template;
+
+    fn line_item_form(country: Option<&str>) -> LineItemForm {
+        LineItemForm {
+            campaign_id: None,
+            placement_id: None,
+            tier: None,
+            weight: None,
+            country: country.map(str::to_string),
+            page_type: None,
+            uses_visitor_data: None,
+        }
+    }
+
+    #[test]
+    fn country_targeting_is_normalized_and_malformed_codes_answer_400() {
+        let targeting =
+            line_item_targeting(&line_item_form(Some("cz, sk"))).expect("valid countries");
+        assert_eq!(targeting.get("country"), Some(&json!(["CZ", "SK"])));
+
+        for empty in [None, Some(""), Some("  ")] {
+            let targeting = line_item_targeting(&line_item_form(empty)).expect("empty countries");
+            assert!(!targeting.contains_key("country"));
+        }
+
+        for invalid in ["CZE", "C1", "cz,,sk", "cz, sk,"] {
+            let error = line_item_targeting(&line_item_form(Some(invalid)))
+                .expect_err("malformed country must fail");
+            assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
+    fn line_item_form_enables_comma_separated_country_targeting() {
+        let html = LineItemsTemplate {
+            nav: nav_for("owner", "campaigns"),
+            campaign_id: 5,
+            placements: Vec::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            error: String::new(),
+        }
+        .render()
+        .expect("render line items");
+        assert!(html.contains("<input id=\"country\" name=\"country\" placeholder=\"CZ, SK\">"));
+        assert!(html.contains("Evaluated when Phase 2 live decisions are enabled."));
+        assert!(!html.contains("name=\"country\" maxlength=\"2\" disabled"));
+    }
 
     #[test]
     fn unsafe_creative_hrefs_are_rejected_before_any_write() {

@@ -20,6 +20,7 @@ pub struct DecisionInput<'a> {
     pub shop_id: u64,
     pub page_type: PageType,
     pub category: Option<&'a str>,
+    pub country: Option<&'a str>,
     /// Set only when the request carries a visitor that consent allows us to use. Frequency caps
     /// are keyed by it, and nothing else may read it.
     pub visitor: Option<Uuid>,
@@ -46,7 +47,9 @@ pub async fn select(
             return Ok(Some(selection(candidate, DecisionSource::Decision)));
         }
     }
-    Ok(house_candidate(candidates).map(|house| selection(house, DecisionSource::Fallback)))
+    Ok(house_candidate(candidates)
+        .filter(|house| country_matches(house, input))
+        .map(|house| selection(house, DecisionSource::Fallback)))
 }
 
 fn selection(candidate: &Candidate, decision_source: DecisionSource) -> Selection {
@@ -97,6 +100,17 @@ fn targets(candidate: &Candidate, input: &DecisionInput<'_>) -> bool {
             || input
                 .category
                 .is_some_and(|category| candidate.categories.iter().any(|c| c == category)))
+        && country_matches(candidate, input)
+}
+
+fn country_matches(candidate: &Candidate, input: &DecisionInput<'_>) -> bool {
+    candidate.countries.is_empty()
+        || input.country.is_some_and(|code| {
+            candidate
+                .countries
+                .iter()
+                .any(|country| country.eq_ignore_ascii_case(code))
+        })
 }
 
 /// The counters that must all have headroom before this candidate may serve. `None` means the
@@ -175,6 +189,7 @@ mod tests {
             is_house_fallback: true,
             page_types: vec![],
             categories: vec![],
+            countries: vec![],
         }
     }
 
@@ -194,6 +209,7 @@ mod tests {
             is_house_fallback: false,
             page_types: vec![],
             categories: vec![],
+            countries: vec![],
         }
     }
 
@@ -203,6 +219,7 @@ mod tests {
             shop_id: SHOP,
             page_type: PageType::Category,
             category: Some("running-shoes"),
+            country: None,
             visitor,
             holdout_subject: visitor.unwrap_or_else(Uuid::new_v4),
         }
@@ -446,6 +463,50 @@ mod tests {
             picked.map(|s| s.decision_source),
             Some(DecisionSource::Fallback)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn country_targeting_matches_only_listed_countries() -> Result<(), StoreError> {
+        let store = MemoryCounterStore::default();
+        let mut targeted = paid();
+        targeted.countries = vec!["CZ".into(), "SK".into()];
+        let list = candidates(targeted);
+
+        let mut czech = input(None);
+        czech.country = Some("cz");
+        assert_eq!(
+            select(&store, &list, &czech)
+                .await?
+                .map(|selection| selection.decision_source),
+            Some(DecisionSource::Decision)
+        );
+
+        for country in [Some("DE"), None] {
+            let mut request = input(None);
+            request.country = country;
+            assert_eq!(
+                select(&store, &list, &request)
+                    .await?
+                    .map(|selection| selection.creative_id),
+                Some(HOUSE_CREATIVE)
+            );
+        }
+
+        let mut untargeted = input(None);
+        untargeted.country = None;
+        assert_eq!(
+            select(&store, &candidates(paid()), &untargeted)
+                .await?
+                .map(|selection| selection.decision_source),
+            Some(DecisionSource::Decision)
+        );
+
+        let mut targeted_house = house();
+        targeted_house.countries = vec!["CZ".into()];
+        let mut german = input(None);
+        german.country = Some("DE");
+        assert_eq!(select(&store, &[targeted_house], &german).await?, None);
         Ok(())
     }
 

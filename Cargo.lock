@@ -3809,6 +3809,7 @@ dependencies = [
  "futures",
  "parquet",
  "proptest",
+ "redis",
  "reqwest",
  "sc-actions",
  "sc-analytics",

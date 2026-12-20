@@ -15,6 +15,7 @@ clickhouse.workspace = true
 futures.workspace = true
 parquet.workspace = true
 reqwest.workspace = true
+redis.workspace = true
 sc-analytics.workspace = true
 sc-actions.workspace = true
 sc-autopilot.workspace = true

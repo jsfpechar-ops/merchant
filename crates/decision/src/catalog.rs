@@ -57,6 +57,8 @@ pub struct Candidate {
     pub page_types: Vec<PageType>,
     #[serde(default)]
     pub categories: Vec<String>,
+    #[serde(default)]
+    pub countries: Vec<String>,
 }
 
 impl Candidate {
@@ -99,10 +101,15 @@ impl DecisionCatalog {
 
     pub fn from_placements(placements: Vec<PlacementConfig>) -> Result<Self, CatalogError> {
         let mut map = HashMap::with_capacity(placements.len());
-        for placement in placements {
+        for mut placement in placements {
             validate_ids(&placement)?;
             for candidate in &placement.candidates {
                 validate_candidate(&placement, candidate)?;
+            }
+            for candidate in &mut placement.candidates {
+                for country in &mut candidate.countries {
+                    country.make_ascii_uppercase();
+                }
             }
             if placement
                 .candidates
@@ -176,6 +183,15 @@ fn validate_candidate(
     if candidate.is_house_fallback && candidate.has_pacing_or_caps() {
         return Err(CatalogError::Invalid(format!(
             "{location}: the house fallback is always eligible and cannot carry budget or caps"
+        )));
+    }
+    if candidate
+        .countries
+        .iter()
+        .any(|country| country.len() != 2 || !country.chars().all(|ch| ch.is_ascii_alphabetic()))
+    {
+        return Err(CatalogError::Invalid(format!(
+            "{location}: countries must contain only 2-letter ISO-3166 alpha-2 codes"
         )));
     }
     Ok(())
@@ -261,6 +277,45 @@ mod tests {
             "candidates":[{"campaign_id":0,"line_item_id":0,"creative_id":1,"sponsor_id":0,
             "is_house_fallback":true,"budget_minor":5}]}]}"#;
         assert!(DecisionCatalog::from_json(capped_house.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn country_codes_are_normalized_and_validated() {
+        let catalog_for = |countries: serde_json::Value| {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "placements": [{
+                    "tenant_id": 1,
+                    "shop_id": 1,
+                    "placement_id": 1,
+                    "candidates": [{
+                        "campaign_id": 1,
+                        "line_item_id": 1,
+                        "creative_id": 1,
+                        "sponsor_id": 1,
+                        "countries": countries,
+                    }],
+                }],
+            }))
+            .expect("catalog JSON");
+            DecisionCatalog::from_json(&bytes)
+        };
+
+        let catalog = catalog_for(serde_json::json!(["cz", "sk"])).expect("valid countries");
+        let candidates = catalog
+            .candidates(PlacementKey {
+                tenant_id: 1,
+                shop_id: 1,
+                placement_id: 1,
+            })
+            .expect("placement");
+        assert_eq!(candidates[0].countries, vec!["CZ", "SK"]);
+
+        for countries in [serde_json::json!(["CZE"]), serde_json::json!([""])] {
+            assert!(matches!(
+                catalog_for(countries),
+                Err(CatalogError::Invalid(_))
+            ));
+        }
     }
 
     #[test]
