@@ -412,6 +412,21 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/audit", get(routes::audit::page))
         .route("/api/v1/exports/audit", get(routes::audit::export))
+        .route("/advisor", get(routes::autopilot::advisor_page))
+        .route("/advisor/ask", post(routes::autopilot::advisor_ask_form))
+        .route("/autopilot", get(routes::autopilot::autopilot_page))
+        .route(
+            "/autopilot/config",
+            post(routes::autopilot::autopilot_config_save),
+        )
+        .route(
+            "/autopilot/executions/{execution_id}/approve",
+            post(routes::autopilot::autopilot_approve),
+        )
+        .route(
+            "/autopilot/executions/{execution_id}/undo",
+            post(routes::autopilot::autopilot_undo),
+        )
         .route(
             "/v1/webhooks/stripe",
             post(routes::billing::stripe_webhook).layer(axum::extract::DefaultBodyLimit::max(

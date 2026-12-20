@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Advisor &middot; merchant{% endblock %}
+{% block content %}
+<h1>Grounded Advisor</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+{% if !ai_enabled %}<div class="error">The AI assistant is not configured in this deployment. Reports and Autopilot are unaffected.</div>{% endif %}
+<div class="card">
+  <h2>Ask a question</h2>
+  {% if shop_options.is_empty() %}
+  <p class="hint">No shops yet. <a href="/shops">Connect a shop</a> first.</p>
+  {% else %}
+  <form method="post" action="/advisor/ask">
+    <div class="grid">
+      <div><label for="shop_id">Shop</label>
+        <select id="shop_id" name="shop_id" required>
+          {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="question">Question</label><input id="question" name="question" value="{{ question }}" placeholder="How did last week go?" required></div>
+    </div>
+    <p class="actions"><button type="submit" {% if !ai_enabled %}disabled{% endif %}>Ask the Advisor</button></p>
+  </form>
+  {% endif %}
+</div>
+{% if has_answer %}
+<div class="card">
+  <h2>Answer</h2>
+  {% if degraded %}<p class="hint">The AI provider was unavailable; this is the availability notice, not a data answer.</p>{% endif %}
+  {% for disclosure in disclosures %}<span class="badge">{{ disclosure }}</span>{% endfor %}
+  {% if grounded %}<span class="badge ok">Grounded</span>{% else %}<span class="badge warn">Unverified figures blocked</span>{% endif %}
+  <p>{{ answer_text }}</p>
+  {% if !blocked_numbers.is_empty() %}
+  <p class="hint">Blocked figures: {% for number in blocked_numbers %}{{ number }} {% endfor %}</p>
+  {% endif %}
+  {% if !tool_calls.is_empty() %}
+  <h3>Tool calls</h3>
+  <table>
+    <thead><tr><th>Tool</th><th>Status</th><th>Error</th></tr></thead>
+    <tbody>
+    {% for call in tool_calls %}
+      <tr><td>{{ call.name }}</td><td>{% if call.ok %}ok{% else %}failed{% endif %}</td><td>{{ call.error }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

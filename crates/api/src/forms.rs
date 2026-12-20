@@ -288,3 +288,31 @@ pub struct CreateShareLinkForm {
     #[serde(default)]
     pub expires_in_days: Option<String>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdvisorAskForm {
+    #[serde(default)]
+    pub shop_id: Option<String>,
+    #[serde(default)]
+    pub question: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AutonomyConfigForm {
+    #[serde(default)]
+    pub shop_id: Option<String>,
+    #[serde(default)]
+    pub autonomy_level: Option<String>,
+    #[serde(default)]
+    pub max_daily_medium_changes: Option<String>,
+    #[serde(default)]
+    pub monthly_ai_budget_minor: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExecutionIdForm {
+    #[serde(default)]
+    pub shop_id: Option<String>,
+}

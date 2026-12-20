@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Autopilot &middot; merchant{% endblock %}
+{% block content %}
+<h1>Autopilot</h1>
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+{% if shop_options.is_empty() %}
+<p class="hint">No shops yet. <a href="/shops">Connect a shop</a> first.</p>
+{% else %}
+<div class="card">
+  <h2>Autonomy settings</h2>
+  <form method="get" action="/autopilot">
+    <label for="shop_pick">Shop</label>
+    <select id="shop_pick" name="shop_id">
+      {% for shop in shop_options %}<option value="{{ shop.id }}" {% if shop.selected %}selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+    </select>
+    <button type="submit">Switch</button>
+  </form>
+  <p class="hint">AI spend this month: <strong>{{ ai_spend_this_month }}</strong> of {{ ai_budget }} budget.{% if !ai_enabled %} The AI provider is not configured.{% endif %}</p>
+  {% if can_write %}
+  <form method="post" action="/autopilot/config">
+    <input type="hidden" name="shop_id" value="{{ shop_id }}">
+    <div class="grid">
+      <div><label for="autonomy_level">Autonomy level</label>
+        <select id="autonomy_level" name="autonomy_level">
+          <option value="advisor" {% if autonomy_level == "advisor" %}selected{% endif %}>Advisor (suggest only)</option>
+          <option value="copilot" {% if autonomy_level == "copilot" %}selected{% endif %}>Copilot (weekly review)</option>
+          <option value="autopilot" {% if autonomy_level == "autopilot" %}selected{% endif %}>Autopilot (auto-apply low risk)</option>
+        </select>
+      </div>
+      <div><label for="max_daily_medium_changes">Max daily medium changes (0&ndash;50)</label><input id="max_daily_medium_changes" name="max_daily_medium_changes" type="number" min="0" max="50" value="{{ max_daily_medium_changes }}" required></div>
+      <div><label for="monthly_ai_budget_minor">Monthly AI budget (minor units)</label><input id="monthly_ai_budget_minor" name="monthly_ai_budget_minor" type="number" min="0" value="{{ monthly_ai_budget_minor }}" required></div>
+      <div><label for="currency">Currency</label><input id="currency" name="currency" maxlength="3" value="{{ currency }}" required></div>
+    </div>
+    <p class="actions"><button type="submit">Save settings</button></p>
+  </form>
+  {% endif %}
+</div>
+<div class="card">
+  <h2>Recent activity</h2>
+  {% if executions.is_empty() %}<p class="hint">No actions yet.</p>{% else %}
+  <table>
+    <thead><tr><th>ID</th><th>Action</th><th>Risk</th><th>Actor</th><th>State</th><th>Reason</th><th>Created</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for row in executions %}
+      <tr>
+        <td>{{ row.id }}</td>
+        <td>{{ row.action_name }}</td>
+        <td>{{ row.risk_class }}</td>
+        <td>{{ row.actor }}</td>
+        <td>{{ row.state }}</td>
+        <td>{{ row.reason }}</td>
+        <td>{{ row.created_at }}</td>
+        <td class="actions">
+          {% if row.can_approve %}
+          <form method="post" action="/autopilot/executions/{{ row.id }}/approve">
+            <input type="hidden" name="shop_id" value="{{ shop_id }}">
+            <button type="submit">Approve</button>
+          </form>
+          {% endif %}
+          {% if row.can_undo %}
+          <form method="post" action="/autopilot/executions/{{ row.id }}/undo">
+            <input type="hidden" name="shop_id" value="{{ shop_id }}">
+            <button class="secondary" type="submit">Undo</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

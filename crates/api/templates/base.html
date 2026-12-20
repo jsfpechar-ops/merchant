@@ -22,6 +22,8 @@
     <a href="/invoices" {% if nav.active == "invoices" %}class="active"{% endif %}>Invoices</a>
     <a href="/billing" {% if nav.active == "billing" %}class="active"{% endif %}>Billing</a>
     <a href="/traffic-quality" {% if nav.active == "traffic-quality" %}class="active"{% endif %}>Bot Shield</a>
+    <a href="/advisor" {% if nav.active == "advisor" %}class="active"{% endif %}>Advisor</a>
+    <a href="/autopilot" {% if nav.active == "autopilot" %}class="active"{% endif %}>Autopilot</a>
     <a href="/audit" {% if nav.active == "audit" %}class="active"{% endif %}>Audit Log</a>
   </nav>
   <span class="badge {% if nav.kill_switch %}warn{% else %}ok{% endif %}">
