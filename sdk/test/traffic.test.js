@@ -9,6 +9,7 @@ import {
   consumeLandingConfirmation,
   consumeLandingContext,
   decorateClickHref,
+  encodeAutomationSignals,
   readPendingLanding
 } from "../src/traffic.js";
 import { LANDING_CONFIRMATION_WINDOW_MS } from "../src/constants.js";
@@ -102,6 +103,41 @@ test("collectAutomationSignals reports bot hints", () => {
     { visibilityState: "hidden" }
   );
   assert.deepEqual(bot, { webdriver: true, zeroViewport: true, hiddenAtRender: true });
+});
+
+test("encodeAutomationSignals packs the 01d client_signals bitmask", () => {
+  const visible = { visibilityState: "visible" };
+  const cleanWin = { navigator: { webdriver: false }, innerWidth: 1440, innerHeight: 900 };
+
+  assert.equal(encodeAutomationSignals(cleanWin, visible), 0, "a clean shopper sends nothing");
+  assert.equal(
+    encodeAutomationSignals({ navigator: { webdriver: true }, innerWidth: 1440, innerHeight: 900 }, visible),
+    1,
+    "bit 0: webdriver"
+  );
+  assert.equal(
+    encodeAutomationSignals({ navigator: {}, innerWidth: 0, innerHeight: 900 }, visible),
+    2,
+    "bit 1: zero viewport"
+  );
+  assert.equal(
+    encodeAutomationSignals(cleanWin, { visibilityState: "hidden" }),
+    4,
+    "bit 2: hidden at render (a background tab alone)"
+  );
+  assert.equal(
+    encodeAutomationSignals({ navigator: {}, innerWidth: 0, innerHeight: 0 }, { visibilityState: "hidden" }),
+    6,
+    "zero viewport + hidden together"
+  );
+  assert.equal(
+    encodeAutomationSignals(
+      { navigator: { webdriver: true }, innerWidth: 0, innerHeight: 0 },
+      { visibilityState: "hidden" }
+    ),
+    7,
+    "all three bits"
+  );
 });
 
 function landingWindow(overrides) {
