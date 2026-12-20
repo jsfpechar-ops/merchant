@@ -1,6 +1,7 @@
 //! HTTP routes grouped by dashboard area.
 
 pub mod audit;
+pub mod autopilot;
 pub mod billing;
 pub mod connectors;
 pub mod creatives;

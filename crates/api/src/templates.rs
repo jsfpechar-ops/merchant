@@ -409,6 +409,64 @@ pub struct SponsorShareTemplate {
     pub token: String,
 }
 
+/// One tool call the Advisor made, as shown on the answer card.
+#[derive(Debug, Clone)]
+pub struct ToolCallView {
+    pub name: String,
+    pub ok: bool,
+    pub error: String,
+}
+
+#[derive(Template)]
+#[template(path = "advisor.html")]
+pub struct AdvisorTemplate {
+    pub nav: Nav,
+    pub shop_options: Vec<ShopOption>,
+    pub shop_id: String,
+    pub question: String,
+    pub answer_text: String,
+    pub grounded: bool,
+    pub degraded: bool,
+    pub blocked_numbers: Vec<String>,
+    pub disclosures: Vec<String>,
+    pub tool_calls: Vec<ToolCallView>,
+    pub ai_enabled: bool,
+    pub has_answer: bool,
+    pub error: String,
+}
+
+/// One row in the Autopilot activity table.
+#[derive(Debug, Clone)]
+pub struct ExecutionViewRow {
+    pub id: i64,
+    pub action_name: String,
+    pub risk_class: String,
+    pub actor: String,
+    pub state: String,
+    pub reason: String,
+    pub created_at: String,
+    pub can_approve: bool,
+    pub can_undo: bool,
+}
+
+#[derive(Template)]
+#[template(path = "autopilot.html")]
+pub struct AutopilotTemplate {
+    pub nav: Nav,
+    pub shop_options: Vec<ShopOption>,
+    pub shop_id: String,
+    pub autonomy_level: String,
+    pub max_daily_medium_changes: String,
+    pub monthly_ai_budget_minor: String,
+    pub currency: String,
+    pub ai_spend_this_month: String,
+    pub ai_budget: String,
+    pub executions: Vec<ExecutionViewRow>,
+    pub can_write: bool,
+    pub ai_enabled: bool,
+    pub error: String,
+}
+
 #[derive(Template)]
 #[template(path = "billing.html")]
 pub struct BillingTemplate {
