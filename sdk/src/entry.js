@@ -17,7 +17,11 @@ import { buildIncomingEvent, sendPayload, splitBatches, uuidV7 } from "./transpo
 import { FirstPartyIdStore, readConsent } from "./consent.js";
 import { observeViewability } from "./viewability.js";
 import { createGaBridge } from "./ga-bridge.js";
-import { captureClickPendingLanding, consumeLandingContext } from "./traffic.js";
+import {
+  captureClickPendingLanding,
+  consumeLandingContext,
+  encodeAutomationSignals
+} from "./traffic.js";
 import {
   createStockShield,
   detectSoldOutProductIds,
@@ -189,10 +193,8 @@ export function boot(config) {
   }
   let setup = initialSetup;
   const hasBootUrls = !!cfg.bootConfig || cfg.setupUrl != null || cfg.versionUrl != null;
-  const setupUrl =
-    bootUrl(cfg.setupUrl) || (hasBootUrls ? null : "/s/" + setup.shop_id + ".json");
-  const versionUrl =
-    bootUrl(cfg.versionUrl) || (hasBootUrls ? null : "/v/" + setup.shop_id + ".json");
+  const setupUrl = bootUrl(cfg.setupUrl) || (hasBootUrls ? null : "/s/" + setup.shop_id + ".json");
+  const versionUrl = bootUrl(cfg.versionUrl) || (hasBootUrls ? null : "/v/" + setup.shop_id + ".json");
   let clockOffset = 0;
   let killed = setup.kill === true;
   let stopped = false;
@@ -215,19 +217,14 @@ export function boot(config) {
     return !stopped && !killed && token === generation && setupActive(setup);
   }
   const device = (win.innerWidth || 1024) < 768 ? "mobile" : "desktop";
+  // Sampled once per page view: the `01d` automation bitmask rides on every event this view emits.
+  const clientSignals = encodeAutomationSignals(win, doc);
   const ga = createGaBridge(win, setup.ga || {});
   const consent = consenting(createConsent(), signal.personal_data_allowed ? "GRANT" : "DENY").state;
   const sessionStorage = cfg.sessionStorage || safeSessionStorage(win);
-  const ids = new FirstPartyIdStore(cfg.storage || win.localStorage, {
-    nowFn: now,
-    sessionStorage,
-    win
-  }).getOrCreateIds(consent.personalDataAllowed);
-  const shield = createStockShield({
-    storage: sessionStorage,
-    now,
-    personalDataAllowed: consent.personalDataAllowed
-  });
+  const ids = new FirstPartyIdStore(cfg.storage || win.localStorage, { nowFn: now, sessionStorage, win })
+    .getOrCreateIds(consent.personalDataAllowed);
+  const shield = createStockShield({ storage: sessionStorage, now, personalDataAllowed: consent.personalDataAllowed });
   const soldOutHere = pageType === "product" ? detectSoldOutProductIds(doc) : [];
   if (soldOutHere.length > 0) {
     shield.suppress(soldOutHere);
@@ -251,10 +248,8 @@ export function boot(config) {
 
   // `navigator.sendBeacon` must be called with `navigator` as its receiver: a detached reference
   // throws "Illegal invocation" in every browser and silently drops the batch.
-  const beacon =
-    win.navigator && typeof win.navigator.sendBeacon === "function"
-      ? win.navigator.sendBeacon.bind(win.navigator)
-      : undefined;
+  const nav = win.navigator || {};
+  const beacon = typeof nav.sendBeacon === "function" ? nav.sendBeacon.bind(nav) : undefined;
   const fetchFn = cfg.fetchFn || (typeof win.fetch === "function" ? win.fetch.bind(win) : undefined);
 
   /// Reads the consented cap mirror. Without consent the key is deleted, not merely ignored, so a
@@ -333,7 +328,7 @@ export function boot(config) {
   }
 
   function emit(fields) {
-    if (stopped || killed || !setupActive(setup)) {
+    if (!renderable()) {
       return;
     }
     const allowed = consent.personalDataAllowed;
@@ -362,6 +357,11 @@ export function boot(config) {
         fields
       )
     );
+    // Attached after `buildIncomingEvent` and only when non-zero: a clean shopper's payload keeps
+    // the legacy key set, and the collector's `#[serde(default)]` reads the omission as 0.
+    if (clientSignals) {
+      event.client_signals = clientSignals;
+    }
     const enqueued = queue(box, { type: "ENQUEUE", payload: event });
     box = enqueued.state;
     if (enqueued.effects.length > 0) {
@@ -408,13 +408,8 @@ export function boot(config) {
     registry.request(
       { win, fetchFn, url: setup.decision_url, body: liveBody(placement) },
       (answer) => {
-        renderPicked(
-          anchor,
-          placement,
-          answer ? registry.apply(placement, picked, answer) : picked,
-          answer ? "decision" : "fallback",
-          token
-        );
+        renderPicked(anchor, placement, answer ? registry.apply(placement, picked, answer) : picked,
+          answer ? "decision" : "fallback", token);
       }
     );
   }
@@ -484,14 +479,14 @@ export function boot(config) {
     // the state itself, otherwise every later transition is illegal and clicks are never measured.
     let impression = createImpression(impressionId).state;
     fire("render");
-    ga.viewPromotion({
+    const promo = {
       impressionId,
       campaignId: candidate.campaign_id,
-      promotionName: candidate.name || "",
       creativeName: creative.id,
       placementId: placement.id,
       slotIndex: 0
-    });
+    };
+    ga.viewPromotion(Object.assign({ promotionName: candidate.name || "" }, promo));
 
     const stop = observeViewability(rendered.element, {
       impressionId,
@@ -526,13 +521,7 @@ export function boot(config) {
       impression = clicked.state;
       if (clicked.effects.some((effect) => effect.eventType === "click")) {
         fire("click");
-        ga.selectPromotion({
-          impressionId,
-          campaignId: candidate.campaign_id,
-          creativeName: creative.id,
-          placementId: placement.id,
-          slotIndex: 0
-        });
+        ga.selectPromotion(promo);
       }
     });
 
@@ -565,11 +554,7 @@ export function boot(config) {
   }
 
   function mount(placement, token = generation) {
-    if (
-      !renderable(token) ||
-      pageType === "checkout" ||
-      isPaymentStep((win.location && win.location.pathname) || "", pageType)
-    ) {
+    if (!renderable(token) || pageType === "checkout" || isPaymentStep(loc.pathname || "", pageType)) {
       return;
     }
     if (LAZY_FORMATS.indexOf(placement.format) !== -1 && !lazyRenderer(win, placement.format)) {
@@ -642,11 +627,7 @@ export function boot(config) {
         if (ok) {
           mount(item.placement, item.token);
         } else if (renderable(item.token)) {
-          emit({
-            event_type: "error",
-            placement_id: item.placement.id,
-            format: item.placement.format
-          });
+          emit({ event_type: "error", placement_id: item.placement.id, format: item.placement.format });
         }
       }
     });
@@ -712,10 +693,10 @@ export function boot(config) {
 
   function remount() {
     teardown();
-    if (stopped || killed || !setupActive(setup)) {
+    if (!renderable()) {
       return;
     }
-    const pathname = (win.location && win.location.pathname) || "";
+    const pathname = loc.pathname || "";
     pageType = pageTypeOf(doc, pathname);
     // PCI DSS v4.0: a client-side route into a payment step must leave zero placements behind,
     // whatever page type the URL resolves to.
@@ -728,13 +709,7 @@ export function boot(config) {
   }
 
   function applySetup(next, version, offset) {
-    if (
-      stopped ||
-      killed ||
-      !next ||
-      version <= setup.version ||
-      next.version !== version
-    ) {
+    if (stopped || killed || !next || version <= setup.version || next.version !== version) {
       return false;
     }
     stage = step(stage, "VERSION_NEWER").state;
