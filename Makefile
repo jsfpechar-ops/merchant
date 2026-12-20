@@ -12,7 +12,7 @@ export API_ADDR ?= 127.0.0.1:8080
 export SPOOL_DIR ?= ./data/spool
 export ARCHIVE_DIR ?= ./data/archive
 
-.PHONY: up down migrate test fmt lint deny run-all load-test
+.PHONY: up down migrate test fmt lint deny run-all load-test preflight smoke-live
 
 up:
 	$(COMPOSE) up -d --wait
@@ -33,6 +33,12 @@ test:
 
 fmt:
 	cargo fmt --all --check
+
+preflight:
+	deploy/scripts/preflight.sh --static-only
+
+smoke-live:
+	deploy/scripts/smoke-live.sh
 
 lint:
 	cargo clippy --workspace --all-targets -- -D warnings
