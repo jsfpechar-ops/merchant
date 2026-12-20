@@ -401,6 +401,21 @@ pub fn build_router(state: AppState) -> Router {
             "/invoices/{invoice_id}/export.csv",
             get(routes::invoices::export),
         )
+        .route("/advisor", get(routes::autopilot::advisor_page))
+        .route("/advisor/ask", post(routes::autopilot::advisor_ask))
+        .route("/autopilot", get(routes::autopilot::autopilot_page))
+        .route(
+            "/autopilot/config",
+            post(routes::autopilot::autopilot_config),
+        )
+        .route(
+            "/autopilot/executions/{execution_id}/approve",
+            post(routes::autopilot::approve_execution),
+        )
+        .route(
+            "/autopilot/executions/{execution_id}/undo",
+            post(routes::autopilot::undo_execution),
+        )
         .route("/traffic-quality", get(routes::traffic_quality::page))
         .route(
             "/traffic-quality/allowlist",
