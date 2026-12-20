@@ -10,7 +10,8 @@ use crate::routes::{
 };
 use crate::templates::{
     CampaignTableRow, CampaignTransition, CampaignsTemplate, EmbedTemplate, LineItemOption,
-    LineItemsTemplate, PlacementsTemplate, ShopsTemplate, WizardTemplate,
+    LineItemsTemplate, OnboardingStep, PlacementsTemplate, SeasonalPresetView, ShopsTemplate,
+    WizardTemplate,
 };
 use crate::{format_money, render, ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
@@ -54,8 +55,36 @@ pub async fn index(State(state): State<AppState>, ctx: AuthContext) -> ApiResult
         .map_err(|error| ApiError::internal("list placements", error))?;
 
     if placements.is_empty() {
+        let has_shops = !shops.is_empty();
+        let has_campaigns = !campaigns::list_campaigns(&state.pool, ctx.tenant_id)
+            .await
+            .map_err(|error| ApiError::internal("list campaigns", error))?
+            .is_empty();
+        let onboarding_steps = vec![
+            OnboardingStep {
+                label: "1. Connect Shop".to_string(),
+                href: "/shops".to_string(),
+                done: has_shops,
+            },
+            OnboardingStep {
+                label: "2. Create Placement".to_string(),
+                href: "/placements".to_string(),
+                done: false,
+            },
+            OnboardingStep {
+                label: "3. Create Campaign".to_string(),
+                href: "/campaigns".to_string(),
+                done: has_campaigns,
+            },
+            OnboardingStep {
+                label: "4. Publish Setup".to_string(),
+                href: "/publishes".to_string(),
+                done: false,
+            },
+        ];
         return render(WizardTemplate {
             nav: nav(&ctx, &shops, "overview"),
+            onboarding_steps,
         });
     }
 
@@ -99,6 +128,8 @@ pub async fn shops(State(state): State<AppState>, ctx: AuthContext) -> ApiResult
         .collect(),
         rows: table,
         shops: shop_options(&rows, None),
+        shoptet_install_url: "/connectors/shoptet/install".to_string(),
+        shopify_install_url: sc_shopify::oauth::INSTALL_PATH.to_string(),
         error: String::new(),
     })
 }
@@ -379,7 +410,16 @@ pub async fn create_placement(
     Ok(Redirect::to("/placements").into_response())
 }
 
-pub async fn campaigns(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Response> {
+#[derive(Debug, Deserialize)]
+pub struct CampaignsQuery {
+    pub preset: Option<String>,
+}
+
+pub async fn campaigns(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Query(query): Query<CampaignsQuery>,
+) -> ApiResult<Response> {
     let shops = shops_for(&state, ctx.tenant_id).await?;
     let rows = match ctx.sponsor_scope() {
         Some(sponsor_id) => {
@@ -392,10 +432,37 @@ pub async fn campaigns(State(state): State<AppState>, ctx: AuthContext) -> ApiRe
             .map_err(|error| ApiError::internal("list campaigns", error))?,
     };
 
+    let now = chrono::Utc::now();
+    let seasonal_presets: Vec<SeasonalPresetView> = sc_core::seasonal::upcoming_cz_sk_presets(now)
+        .iter()
+        .map(|preset| SeasonalPresetView {
+            slug: preset.slug.to_string(),
+            label: preset.label_en.to_string(),
+            start_local: preset.start_local.clone(),
+            end_local: preset.end_local.clone(),
+        })
+        .collect();
+
+    let (preset_name, preset_start, preset_end) = match query.preset.as_deref() {
+        Some(slug) => match sc_core::seasonal::preset_by_slug(now, slug) {
+            Some(preset) => (
+                preset.label_en.to_string(),
+                preset.start_local,
+                preset.end_local,
+            ),
+            None => (String::new(), String::new(), String::new()),
+        },
+        None => (String::new(), String::new(), String::new()),
+    };
+
     render(CampaignsTemplate {
         nav: nav(&ctx, &shops, "campaigns"),
         rows: campaign_table_rows(&rows, ctx.can_write()),
         shops: shop_options(&shops, None),
+        seasonal_presets,
+        preset_name,
+        preset_start,
+        preset_end,
         error: String::new(),
     })
 }
@@ -1023,6 +1090,10 @@ mod tests {
             nav: nav_for("owner", "campaigns"),
             rows: campaign_table_rows(&rows, true),
             shops: Vec::new(),
+            seasonal_presets: Vec::new(),
+            preset_name: String::new(),
+            preset_start: String::new(),
+            preset_end: String::new(),
             error: String::new(),
         }
         .render()
@@ -1036,6 +1107,10 @@ mod tests {
             nav: nav_for("viewer", "campaigns"),
             rows: campaign_table_rows(&rows, false),
             shops: Vec::new(),
+            seasonal_presets: Vec::new(),
+            preset_name: String::new(),
+            preset_start: String::new(),
+            preset_end: String::new(),
             error: String::new(),
         }
         .render()

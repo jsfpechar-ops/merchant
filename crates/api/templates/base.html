@@ -24,6 +24,7 @@
     <a href="/traffic-quality" {% if nav.active == "traffic-quality" %}class="active"{% endif %}>Bot Shield</a>
     <a href="/advisor" {% if nav.active == "advisor" %}class="active"{% endif %}>Advisor</a>
     <a href="/autopilot" {% if nav.active == "autopilot" %}class="active"{% endif %}>Autopilot</a>
+    <a href="/help" {% if nav.active == "help" %}class="active"{% endif %}>Help</a>
     <a href="/audit" {% if nav.active == "audit" %}class="active"{% endif %}>Audit Log</a>
   </nav>
   <span class="badge {% if nav.kill_switch %}warn{% else %}ok{% endif %}">
@@ -35,5 +36,13 @@
 <main>
 {% block content %}{% endblock %}
 </main>
+<footer>
+  <p class="hint">
+    <a href="/legal/privacy">Privacy</a> &middot;
+    <a href="/legal/terms">Terms</a> &middot;
+    <a href="/legal/dpa">DPA</a> &middot;
+    <a href="/help">Help</a>
+  </p>
+</footer>
 </body>
 </html>

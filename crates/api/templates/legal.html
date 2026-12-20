@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} &middot; merchant</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <strong>merchant</strong>
+  <nav>
+    <a href="/legal/privacy">Privacy</a>
+    <a href="/legal/terms">Terms</a>
+    <a href="/legal/dpa">DPA</a>
+    <a href="/login">Sign in</a>
+  </nav>
+</header>
+<main>
+{% if page == "privacy" %}
+<h1>Privacy Policy</h1>
+<p>This policy describes how <strong>{{ entity_name }}</strong> ("merchant", "we") processes personal data when you use the merchant on-site advertising and merchandising platform.</p>
+
+<h2>Our role: data processor</h2>
+<p>We act as a <strong>data processor</strong> on behalf of each shop (the data controller). We process shopper data only on the shop's documented instructions and never for our own purposes.</p>
+
+<h2>What we never do</h2>
+<ul>
+  <li><strong>We never store IP addresses.</strong> IPs are used only in memory at the collector for rate limiting and coarse country lookup, then discarded.</li>
+  <li>We never fingerprint devices.</li>
+  <li>We never create cross-shop visitor identifiers.</li>
+  <li>We never use third-party cookies.</li>
+</ul>
+
+<h2>Consent modes</h2>
+<p>Visitor and session identifiers are generated, stored, or accepted only when consent permits:</p>
+<ul>
+  <li><strong>strict</strong> — no identifiers stored; aggregate counting only.</li>
+  <li><strong>aggregate</strong> — anonymised, non-tracking aggregates.</li>
+  <li><strong>full</strong> — first-party identifiers on the shop domain with consent.</li>
+</ul>
+<p>Missing, malformed, or withdrawn consent means <strong>denied</strong>; storage is deleted immediately on withdrawal.</p>
+
+<h2>Data retention</h2>
+<p>Raw events are retained for <strong>60 days</strong>, then deleted. Hourly aggregates and billing records are kept as required by law.</p>
+
+<h2>Sub-processors</h2>
+<ul>
+  <li>Hetzner (EU data centres)</li>
+  <li>Cloudflare (R2 storage, Tunnel, CDN)</li>
+  <li>Sentry (error reporting)</li>
+  <li>Resend (transactional email)</li>
+  <li>Stripe (billing for standalone plans)</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Data protection officer: <a href="mailto:{{ dpo_email }}">{{ dpo_email }}</a><br>
+Support: <a href="mailto:{{ support_email }}">{{ support_email }}</a></p>
+{% endif %}
+
+{% if page == "terms" %}
+<h1>Terms of Service</h1>
+<p>These terms govern your use of the merchant platform operated by <strong>{{ entity_name }}</strong>.</p>
+
+<h2>Billing models</h2>
+<ul>
+  <li><strong>Shoptet</strong> shops are billed through the Shoptet platform.</li>
+  <li><strong>Shopify</strong> shops use the Shopify Billing API.</li>
+  <li><strong>Standalone / web-embed</strong> plans are billed through Stripe.</li>
+</ul>
+
+<h2>Acceptable use</h2>
+<ul>
+  <li>You may only advertise products and services you are authorised to sell.</li>
+  <li>Sponsor-paid placements must display the "Sponsored" label with advertiser and payer information (DSA / consumer law).</li>
+  <li>Links must use <code>https://</code>; arbitrary HTML or JavaScript creatives are prohibited.</li>
+</ul>
+
+<h2>Prohibited uses</h2>
+<ul>
+  <li><strong>Never render ads on checkout or payment steps</strong> (PCI DSS v4.0).</li>
+  <li>Never show a "was" price unless the platform supplied a compliant one (EU Omnibus).</li>
+  <li>Never serve out-of-stock products.</li>
+  <li>Never attempt to override the kill switch, consent modes, or traffic-quality controls.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Support: <a href="mailto:{{ support_email }}">{{ support_email }}</a></p>
+{% endif %}
+
+{% if page == "dpa" %}
+<h1>Data Processing Agreement</h1>
+<p>This Data Processing Agreement ("DPA") forms part of the agreement between <strong>{{ entity_name }}</strong> ("processor") and each shop ("controller") under <strong>GDPR Article 28</strong>.</p>
+
+<h2>Subject matter and duration</h2>
+<p>The processor processes personal data on behalf of the controller for the purpose of providing on-site advertising and merchandising services for the duration of the service agreement.</p>
+
+<h2>Nature and purpose</h2>
+<p>Processing is limited to what is strictly necessary to deliver, measure, and bill ad placements: consent-aware event collection, aggregate reporting, and fraud prevention.</p>
+
+<h2>Processor obligations</h2>
+<ul>
+  <li>Process data only on documented instructions from the controller.</li>
+  <li>Never store IP addresses; never fingerprint devices; never create cross-shop visitor IDs.</li>
+  <li>Delete raw events after <strong>60 days</strong>.</li>
+  <li>Assist the controller with data subject requests and supervisory authority inquiries.</li>
+  <li>Delete or return all personal data on termination.</li>
+</ul>
+
+<h2>Sub-processors</h2>
+<p>The controller authorises the following sub-processors:</p>
+<ul>
+  <li><strong>Hetzner</strong> — EU data centres (infrastructure)</li>
+  <li><strong>Cloudflare</strong> — R2 object storage, Tunnel, CDN (EU jurisdiction)</li>
+  <li><strong>Sentry</strong> — error reporting</li>
+  <li><strong>Resend</strong> — transactional email</li>
+  <li><strong>Stripe</strong> — billing (standalone plans only)</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Data protection officer: <a href="mailto:{{ dpo_email }}">{{ dpo_email }}</a><br>
+Support: <a href="mailto:{{ support_email }}">{{ support_email }}</a></p>
+{% endif %}
+</main>
+<footer>
+  <p class="hint">&copy; {{ entity_name }} &middot; <a href="/legal/privacy">Privacy</a> &middot; <a href="/legal/terms">Terms</a> &middot; <a href="/legal/dpa">DPA</a></p>
+</footer>
+</body>
+</html>

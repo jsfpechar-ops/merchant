@@ -427,6 +427,11 @@ pub fn build_router(state: AppState) -> Router {
             "/autopilot/executions/{execution_id}/undo",
             post(routes::autopilot::autopilot_undo),
         )
+        .route("/legal/privacy", get(routes::legal::legal_privacy))
+        .route("/legal/terms", get(routes::legal::legal_terms))
+        .route("/legal/dpa", get(routes::legal::legal_dpa))
+        .route("/help", get(routes::legal::help_page))
+        .route("/help/support", post(routes::legal::help_support))
         .route(
             "/v1/webhooks/stripe",
             post(routes::billing::stripe_webhook).layer(axum::extract::DefaultBodyLimit::max(

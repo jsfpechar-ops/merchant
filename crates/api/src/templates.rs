@@ -150,6 +150,7 @@ pub struct MagicConfirmTemplate {
 #[template(path = "wizard.html")]
 pub struct WizardTemplate {
     pub nav: Nav,
+    pub onboarding_steps: Vec<OnboardingStep>,
 }
 
 #[derive(Template)]
@@ -190,12 +191,25 @@ pub struct CampaignTableRow {
     pub transitions: Vec<CampaignTransition>,
 }
 
+/// One seasonal preset button on the campaigns page.
+#[derive(Debug, Clone)]
+pub struct SeasonalPresetView {
+    pub slug: String,
+    pub label: String,
+    pub start_local: String,
+    pub end_local: String,
+}
+
 #[derive(Template)]
 #[template(path = "campaigns.html")]
 pub struct CampaignsTemplate {
     pub nav: Nav,
     pub rows: Vec<CampaignTableRow>,
     pub shops: Vec<ShopOption>,
+    pub seasonal_presets: Vec<SeasonalPresetView>,
+    pub preset_name: String,
+    pub preset_start: String,
+    pub preset_end: String,
     pub error: String,
 }
 
@@ -206,6 +220,8 @@ pub struct ShopsTemplate {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub shops: Vec<ShopOption>,
+    pub shoptet_install_url: String,
+    pub shopify_install_url: String,
     pub error: String,
 }
 
@@ -464,6 +480,35 @@ pub struct AutopilotTemplate {
     pub executions: Vec<ExecutionViewRow>,
     pub can_write: bool,
     pub ai_enabled: bool,
+    pub error: String,
+}
+
+/// A public legal page (privacy / terms / dpa). No `Nav`: these pages render without a session.
+#[derive(Template)]
+#[template(path = "legal.html")]
+pub struct LegalTemplate {
+    pub page: String,
+    pub title: String,
+    pub entity_name: String,
+    pub support_email: String,
+    pub dpo_email: String,
+}
+
+/// One onboarding checklist step on the overview page.
+#[derive(Debug, Clone)]
+pub struct OnboardingStep {
+    pub label: String,
+    pub href: String,
+    pub done: bool,
+}
+
+#[derive(Template)]
+#[template(path = "help.html")]
+pub struct HelpTemplate {
+    pub nav: Nav,
+    pub lang: String,
+    pub submitted: bool,
+    pub support_email: String,
     pub error: String,
 }
 

@@ -9,6 +9,7 @@ pub mod dashboard;
 pub mod embed;
 pub mod health;
 pub mod invoices;
+pub mod legal;
 pub mod llms;
 pub mod orders;
 pub mod publishes;
