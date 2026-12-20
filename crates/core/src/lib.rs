@@ -10,6 +10,7 @@ pub mod hmac;
 pub mod limits;
 pub mod money;
 pub mod net;
+pub mod seasonal;
 pub mod setup;
 pub mod state_machines;
 

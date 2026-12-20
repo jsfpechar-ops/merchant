@@ -4,6 +4,14 @@
 <h1>Shops</h1>
 {% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
 <div class="card">
+  <h2>Connect a platform</h2>
+  <p>
+    <a href="{{ shoptet_install_url }}"><strong>Connect Shoptet</strong></a> &middot;
+    <a href="{{ shopify_install_url }}"><strong>Connect Shopify</strong></a> &middot;
+    <a href="/placements"><strong>Install / Embed</strong></a>
+  </p>
+</div>
+<div class="card">
   <h2>Add shop</h2>
   <form method="post" action="/shops">
     <div class="grid">

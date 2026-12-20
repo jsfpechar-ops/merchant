@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Help &middot; merchant{% endblock %}
+{% block content %}
+<h1>Help &amp; Support</h1>
+{% if submitted %}<div class="badge ok">Thanks — your shop link was submitted. We will be in touch.</div>{% endif %}
+{% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+
+<nav class="hint">
+  <a href="/help?lang=en" {% if lang == "en" %}class="active"{% endif %}>English</a> &middot;
+  <a href="/help?lang=cs" {% if lang == "cs" %}class="active"{% endif %}>Čeština</a> &middot;
+  <a href="/help?lang=sk" {% if lang == "sk" %}class="active"{% endif %}>Slovenčina</a>
+</nav>
+
+{% if lang == "cs" %}
+<h2>Začínáme</h2>
+<div class="card">
+  <h3>Shoptet</h3>
+  <ol>
+    <li>Přejděte na <a href="/shops">Shops</a> a klikněte na <strong>Connect Shoptet</strong>.</li>
+    <li>Autorizujte aplikaci ve svém Shoptet administračním rozhraní.</li>
+    <li>Vytvořte umístění (placement) na <a href="/placements">Placements</a>.</li>
+    <li>Vytvořte kampaň na <a href="/campaigns">Campaigns</a> a publikujte setup.</li>
+  </ol>
+</div>
+<div class="card">
+  <h3>Shopify</h3>
+  <ol>
+    <li>Na <a href="/shops">Shops</a> klikněte na <strong>Connect Shopify</strong>.</li>
+    <li>Schvalte instalaci aplikace ve Shopify.</li>
+    <li>Pokračujte vytvořením umístění a kampaně.</li>
+  </ol>
+</div>
+<div class="card">
+  <h3>WordPress / WooCommerce a Web-Embed</h3>
+  <p>Použijte přímý <strong>Install / Embed</strong> odkaz v navigaci pro vygenerování snippetu pro váš web.</p>
+</div>
+<p>Potřebujete pomoc? Napište nám na <a href="mailto:{{ support_email }}">{{ support_email }}</a>.</p>
+
+{% elif lang == "sk" %}
+<h2>Začíname</h2>
+<div class="card">
+  <h3>Shoptet</h3>
+  <ol>
+    <li>Prejdite na <a href="/shops">Shops</a> a kliknite na <strong>Connect Shoptet</strong>.</li>
+    <li>Autorizujte aplikáciu vo svojom Shoptet administračnom rozhraní.</li>
+    <li>Vytvorte umiestnenie (placement) na <a href="/placements">Placements</a>.</li>
+    <li>Vytvorte kampaň na <a href="/campaigns">Campaigns</a> a publikujte setup.</li>
+  </ol>
+</div>
+<div class="card">
+  <h3>Shopify</h3>
+  <ol>
+    <li>Na <a href="/shops">Shops</a> kliknite na <strong>Connect Shopify</strong>.</li>
+    <li>Schváľte inštaláciu aplikácie v Shopify.</li>
+    <li>Pokračujte vytvorením umiestnenia a kampane.</li>
+  </ol>
+</div>
+<div class="card">
+  <h3>WordPress / WooCommerce a Web-Embed</h3>
+  <p>Použite priamy <strong>Install / Embed</strong> odkaz v navigácii na vygenerovanie snippetu pre váš web.</p>
+</div>
+<p>Potrebujete pomoc? Napíšte nám na <a href="mailto:{{ support_email }}">{{ support_email }}</a>.</p>
+
+{% else %}
+<h2>Getting started</h2>
+<div class="card">
+  <h3>Shoptet</h3>
+  <ol>
+    <li>Go to <a href="/shops">Shops</a> and click <strong>Connect Shoptet</strong>.</li>
+    <li>Authorize the app in your Shoptet admin.</li>
+    <li>Create a placement on <a href="/placements">Placements</a>.</li>
+    <li>Create a campaign on <a href="/campaigns">Campaigns</a> and publish the setup.</li>
+  </ol>
+</div>
+<div class="card">
+  <h3>Shopify</h3>
+  <ol>
+    <li>On <a href="/shops">Shops</a>, click <strong>Connect Shopify</strong>.</li>
+    <li>Approve the app install in Shopify.</li>
+    <li>Continue with a placement and a campaign.</li>
+  </ol>
+</div>
+<div class="card">
+  <h3>WordPress / WooCommerce &amp; Web-Embed</h3>
+  <p>Use the <strong>Install / Embed</strong> link in the navigation to generate the snippet for your site.</p>
+</div>
+<p>Need help? Email us at <a href="mailto:{{ support_email }}">{{ support_email }}</a>.</p>
+{% endif %}
+
+<div class="card">
+  <h2>Send us your shop link</h2>
+  <p class="hint">Submit your shop URL and we will run a free diagnostic. HTTPS only.</p>
+  <form method="post" action="/help/support">
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <div class="grid">
+      <div><label for="shop_url">Shop URL</label><input id="shop_url" name="shop_url" type="url" placeholder="https://your-shop.cz" required></div>
+      <div><label for="note">Note (optional, max 1000 chars)</label><input id="note" name="note" maxlength="1000"></div>
+    </div>
+    <p class="actions"><button type="submit">Submit diagnostic</button></p>
+  </form>
+</div>
+{% endblock %}

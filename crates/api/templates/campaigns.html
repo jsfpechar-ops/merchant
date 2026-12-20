@@ -3,11 +3,22 @@
 {% block content %}
 <h1>Campaigns</h1>
 {% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+{% if !seasonal_presets.is_empty() %}
+<div class="card">
+  <h2>Seasonal presets</h2>
+  <p class="hint">Pre-fill a campaign with CZ/SK seasonal dates (Europe/Prague).</p>
+  <p>
+    {% for preset in seasonal_presets %}
+    <a href="/campaigns?preset={{ preset.slug }}">{{ preset.label }}</a>{% if !loop.last %} &middot; {% endif %}
+    {% endfor %}
+  </p>
+</div>
+{% endif %}
 <div class="card">
   <h2>New campaign</h2>
   <form method="post" action="/campaigns">
     <div class="grid">
-      <div><label for="name">Name</label><input id="name" name="name" required></div>
+      <div><label for="name">Name</label><input id="name" name="name" value="{{ preset_name }}" required></div>
       <div><label for="shop_id">Shop</label>
         <select id="shop_id" name="shop_id" required>
           {% for shop in shops %}<option value="{{ shop.id }}">{{ shop.label }}</option>{% endfor %}
@@ -28,6 +39,10 @@
       <div><label for="advertiser_name">Advertiser (sponsor)</label><input id="advertiser_name" name="advertiser_name"></div>
       <div><label for="payer_name">Paid for by (sponsor)</label><input id="payer_name" name="payer_name"></div>
       <div><label for="href">Click-through URL</label><input id="href" name="href" placeholder="/kategorie/psi/"></div>
+      {% if !preset_start.is_empty() %}
+      <div><label>Preset start (Prague)</label><input value="{{ preset_start }}" readonly></div>
+      <div><label>Preset end (Prague)</label><input value="{{ preset_end }}" readonly></div>
+      {% endif %}
     </div>
     <p class="hint">A daily-only goal cannot be paced. Sponsor campaigns must name the advertiser and the payer (DSA).</p>
     <p class="actions"><button type="submit">Create campaign</button></p>

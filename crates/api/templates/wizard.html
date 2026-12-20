@@ -2,6 +2,16 @@
 {% block title %}Get started &middot; merchant{% endblock %}
 {% block content %}
 <h1>Get started</h1>
+{% if !onboarding_steps.is_empty() %}
+<div class="card">
+  <h2>Onboarding checklist</h2>
+  <ol>
+    {% for step in onboarding_steps %}
+    <li>{% if step.done %}<strong>✓</strong> {% endif %}<a href="{{ step.href }}">{{ step.label }}</a></li>
+    {% endfor %}
+  </ol>
+</div>
+{% endif %}
 <p class="hint">No placements yet. Pick the outcome you want and the dashboard will set up the matching format.</p>
 <div class="cards">
   <a href="/placements?preset=hero_carousel"><strong>Promote a banner</strong><br><span class="hint">A hero carousel or strip with reserved space, so the page never jumps.</span></a>

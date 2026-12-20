@@ -12,6 +12,9 @@ pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 25;
 pub const DEFAULT_MAIL_FROM: &str = "ads@merchant.example.eu";
 pub const DEFAULT_PUBLIC_BASE_URL: &str = "http://127.0.0.1:8080";
 pub const DEFAULT_COLLECTOR_URL: &str = "https://collector.merchant.example.eu/v1/e";
+pub const DEFAULT_LEGAL_ENTITY_NAME: &str = "merchant example s.r.o.";
+pub const DEFAULT_LEGAL_SUPPORT_EMAIL: &str = "support@merchant.example.eu";
+pub const DEFAULT_LEGAL_DPO_EMAIL: &str = "dpo@merchant.example.eu";
 
 #[derive(Clone)]
 pub struct AppConfig {
@@ -48,6 +51,12 @@ pub struct AppConfig {
     /// deployment and its routes answer `503`.
     pub shopify: Option<sc_shopify::oauth::ShopifyAppConfig>,
     pub stripe: crate::stripe::StripeConfig,
+    /// Legal entity name rendered on the public /legal/* pages.
+    pub legal_entity_name: String,
+    /// Support contact rendered on the public /legal/* pages and /help.
+    pub legal_support_email: String,
+    /// Data protection officer contact rendered on /legal/privacy and /legal/dpa.
+    pub legal_dpo_email: String,
 }
 
 /// Secrets held in [`AppConfig`] are printed as a placeholder: a stray `{:?}` must never put a
@@ -77,6 +86,9 @@ impl std::fmt::Debug for AppConfig {
             .field("mcp_allowed_hosts", &self.mcp_allowed_hosts)
             .field("advisor_model", &self.advisor_model)
             .field("stripe", &self.stripe)
+            .field("legal_entity_name", &self.legal_entity_name)
+            .field("legal_support_email", &self.legal_support_email)
+            .field("legal_dpo_email", &self.legal_dpo_email)
             .finish_non_exhaustive()
     }
 }
@@ -281,6 +293,9 @@ impl AppConfig {
                         .model_for(sc_ai::ModelTask::Planning)
                         .map(str::to_string)
                 }),
+            legal_entity_name: var_or("LEGAL_ENTITY_NAME", DEFAULT_LEGAL_ENTITY_NAME),
+            legal_support_email: var_or("LEGAL_SUPPORT_EMAIL", DEFAULT_LEGAL_SUPPORT_EMAIL),
+            legal_dpo_email: var_or("LEGAL_DPO_EMAIL", DEFAULT_LEGAL_DPO_EMAIL),
         })
     }
 
@@ -315,6 +330,9 @@ impl AppConfig {
             advisor_model: None,
             shopify: sc_shopify::oauth::ShopifyAppConfig::from_env().ok(),
             stripe: crate::stripe::StripeConfig::disabled(),
+            legal_entity_name: DEFAULT_LEGAL_ENTITY_NAME.to_string(),
+            legal_support_email: DEFAULT_LEGAL_SUPPORT_EMAIL.to_string(),
+            legal_dpo_email: DEFAULT_LEGAL_DPO_EMAIL.to_string(),
         }
     }
 
