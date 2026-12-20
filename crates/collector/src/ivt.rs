@@ -3,7 +3,7 @@
 //! Policy: **label and never drop**. IP addresses are checked in memory only and never persisted.
 
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use sc_core::event::{ivt_flags, DeviceClass, TrafficClass};
+use sc_core::event::{client_signals, ivt_flags, DeviceClass, TrafficClass};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -201,14 +201,17 @@ impl IvtClassifier {
         client_ip: Option<IpAddr>,
         client_asn: Option<u32>,
         clock_skewed: bool,
+        client_signals: u32,
     ) -> IvtResult {
         let mut flags = ivt_flags::NONE;
 
         // A browser always sends a User-Agent on `POST /v1/e`; an absent or blank one means a
         // scripted client. Never dropped, only labelled (`AGENTS.md` §4).
         let ua = user_agent.map(str::trim).unwrap_or("");
+        let mut ua_headless = false;
         if ua.is_empty() {
             flags |= ivt_flags::HEADLESS_SIGNAL;
+            ua_headless = true;
         } else {
             let ua_lower = ua.to_ascii_lowercase();
             if HEADLESS_UA_MARKERS
@@ -216,10 +219,23 @@ impl IvtClassifier {
                 .any(|marker| ua_lower.contains(marker))
             {
                 flags |= ivt_flags::HEADLESS_SIGNAL;
+                ua_headless = true;
             }
             if self.bot_ua_substrings.iter().any(|p| ua_lower.contains(p)) {
                 flags |= ivt_flags::KNOWN_BOT_UA;
             }
+        }
+
+        // Client-reported automation bitmask (`01d`): label only, never drop. `webdriver` is a
+        // deterministic automation signal (GIVT); a zero viewport together with a hidden render
+        // surface is only suspect. `HIDDEN_AT_RENDER` alone must never flag a real shopper who
+        // opened a product link in a background tab.
+        let webdriver = client_signals & client_signals::WEBDRIVER != 0;
+        let zero_viewport_hidden = client_signals
+            & (client_signals::ZERO_VIEWPORT | client_signals::HIDDEN_AT_RENDER)
+            == (client_signals::ZERO_VIEWPORT | client_signals::HIDDEN_AT_RENDER);
+        if webdriver || zero_viewport_hidden {
+            flags |= ivt_flags::HEADLESS_SIGNAL;
         }
 
         if let Some(asn) = client_asn {
@@ -238,16 +254,15 @@ impl IvtClassifier {
             flags |= ivt_flags::CLOCK_SKEW;
         }
 
-        let traffic_class = if flags
-            & (ivt_flags::KNOWN_BOT_UA
-                | ivt_flags::HEADLESS_SIGNAL
-                | ivt_flags::IMPOSSIBLE_SEQUENCE)
-            != 0
+        let traffic_class = if ua_headless
+            || webdriver
+            || flags & (ivt_flags::KNOWN_BOT_UA | ivt_flags::IMPOSSIBLE_SEQUENCE) != 0
         {
             TrafficClass::Givt
-        } else if flags
-            & (ivt_flags::DATACENTER_IP | ivt_flags::DATACENTER_ASN | ivt_flags::CLOCK_SKEW)
-            != 0
+        } else if zero_viewport_hidden
+            || flags
+                & (ivt_flags::DATACENTER_IP | ivt_flags::DATACENTER_ASN | ivt_flags::CLOCK_SKEW)
+                != 0
         {
             TrafficClass::Suspect
         } else {
@@ -371,11 +386,12 @@ mod tests {
             None,
             None,
             false,
+            0,
         );
         assert_eq!(bot.traffic_class, TrafficClass::Givt);
         assert_ne!(bot.flags & ivt_flags::KNOWN_BOT_UA, 0);
 
-        let dc_asn = clf.classify(Some("Mozilla/5.0 Chrome/130"), None, Some(16509), false);
+        let dc_asn = clf.classify(Some("Mozilla/5.0 Chrome/130"), None, Some(16509), false, 0);
         assert_eq!(dc_asn.traffic_class, TrafficClass::Suspect);
         assert_ne!(dc_asn.flags & ivt_flags::DATACENTER_ASN, 0);
 
@@ -384,11 +400,12 @@ mod tests {
             Some(IpAddr::V4(Ipv4Addr::new(65, 21, 0, 10))),
             None,
             false,
+            0,
         );
         assert_eq!(dc_ip.traffic_class, TrafficClass::Suspect);
         assert_ne!(dc_ip.flags & ivt_flags::DATACENTER_IP, 0);
 
-        let human = clf.classify(Some("Mozilla/5.0 Chrome/130"), None, Some(6830), false);
+        let human = clf.classify(Some("Mozilla/5.0 Chrome/130"), None, Some(6830), false, 0);
         assert_eq!(human.traffic_class, TrafficClass::Valid);
         assert_eq!(human.flags, ivt_flags::NONE);
     }
@@ -399,7 +416,7 @@ mod tests {
 
         for datacenter in ["65.21.12.34", "3.10.20.30", "2a01:4f8:1c1c::1"] {
             let ip: IpAddr = datacenter.parse().expect("parse ip");
-            let result = clf.classify(Some("Mozilla/5.0 Chrome/130"), Some(ip), None, false);
+            let result = clf.classify(Some("Mozilla/5.0 Chrome/130"), Some(ip), None, false, 0);
             assert_eq!(
                 result.traffic_class,
                 TrafficClass::Suspect,
@@ -410,7 +427,7 @@ mod tests {
 
         for human in ["8.8.8.8", "198.51.100.10", "2c0f:f248::1"] {
             let ip: IpAddr = human.parse().expect("parse ip");
-            let result = clf.classify(Some("Mozilla/5.0 Chrome/130"), Some(ip), None, false);
+            let result = clf.classify(Some("Mozilla/5.0 Chrome/130"), Some(ip), None, false, 0);
             assert_eq!(
                 result.traffic_class,
                 TrafficClass::Valid,
@@ -454,7 +471,7 @@ mod tests {
             Some("webdriver-agent"),
             Some("PhantomJS/2.1"),
         ] {
-            let result = clf.classify(ua, None, Some(6830), false);
+            let result = clf.classify(ua, None, Some(6830), false, 0);
             assert_ne!(
                 result.flags & ivt_flags::HEADLESS_SIGNAL,
                 0,
@@ -472,9 +489,72 @@ mod tests {
             None,
             None,
             false,
+            0,
         );
         assert_eq!(plain.flags & ivt_flags::HEADLESS_SIGNAL, 0);
         assert_eq!(plain.traffic_class, TrafficClass::Valid);
+    }
+
+    #[test]
+    fn webdriver_client_signal_is_labelled_headless_givt_not_dropped() {
+        let clf = embedded();
+        let result = clf.classify(
+            Some("Mozilla/5.0 (Windows NT 10.0) Chrome/130"),
+            None,
+            Some(6830),
+            false,
+            client_signals::WEBDRIVER,
+        );
+        assert_ne!(result.flags & ivt_flags::HEADLESS_SIGNAL, 0);
+        assert_eq!(result.traffic_class, TrafficClass::Givt);
+    }
+
+    #[test]
+    fn zero_viewport_plus_hidden_client_signal_is_labelled_suspect() {
+        let clf = embedded();
+        let result = clf.classify(
+            Some("Mozilla/5.0 (Windows NT 10.0) Chrome/130"),
+            None,
+            Some(6830),
+            false,
+            client_signals::ZERO_VIEWPORT | client_signals::HIDDEN_AT_RENDER,
+        );
+        assert_ne!(result.flags & ivt_flags::HEADLESS_SIGNAL, 0);
+        assert_eq!(result.traffic_class, TrafficClass::Suspect);
+
+        // A concurrent GIVT signal is never downgraded to Suspect.
+        let bot = clf.classify(
+            Some("Mozilla/5.0 (compatible; Googlebot/2.1)"),
+            None,
+            None,
+            false,
+            client_signals::ZERO_VIEWPORT | client_signals::HIDDEN_AT_RENDER,
+        );
+        assert_eq!(bot.traffic_class, TrafficClass::Givt);
+    }
+
+    #[test]
+    fn hidden_at_render_alone_never_flags_a_background_tab_shopper() {
+        let clf = embedded();
+        for signals in [
+            client_signals::HIDDEN_AT_RENDER,
+            client_signals::ZERO_VIEWPORT,
+            client_signals::NONE,
+        ] {
+            let result = clf.classify(
+                Some("Mozilla/5.0 (Windows NT 10.0) Chrome/130"),
+                None,
+                Some(6830),
+                false,
+                signals,
+            );
+            assert_eq!(result.flags, ivt_flags::NONE, "signals={signals}");
+            assert_eq!(
+                result.traffic_class,
+                TrafficClass::Valid,
+                "signals={signals}"
+            );
+        }
     }
 
     #[test]
