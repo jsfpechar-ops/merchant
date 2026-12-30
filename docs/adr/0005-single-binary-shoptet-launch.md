@@ -64,6 +64,57 @@ Use the existing media validation, tenant and shop checks, and action
 policy. Exercise checkout exclusion and consent defaults in the storefront
 test. A paid banner uses the existing sponsorship disclosure rules.
 
+## Deliver paid campaigns with CDN serving
+
+Start with house campaigns and one paid product merchants can understand:
+a sponsored placement at an agreed CPM. The advertiser books a placement,
+flight, and spend cap. The merchant previews the creative and publishes.
+The report shows viewable impressions, verified spend, and the delivery
+status. Show why a campaign is waiting or underdelivering using its current
+configuration and the existing reporting data.
+
+Publish versioned setups and creative URLs to the CDN. The storefront SDK
+uses the compiled candidates, schedule, tier, pacing, consent and stock
+rules to pick an ad locally. It falls back to the house creative when no
+paid candidate qualifies. The collector, event sink, and billing workers
+process measurement asynchronously. A storefront page in this mode sends
+zero live decision requests to Merchant.
+
+Reconcile a paid campaign from viewable impression through invoice. Use
+[verified billing](../../crates/workers/src/billing.rs) as the source for
+charges, including deduplication, exclusions and the cap. Review the
+[verified spend and ROAS draft](https://github.com/jsfpechar-ops/merchant/pull/13)
+before enabling paid reporting. Record delivery overshoot separately from
+billed spend. Cached setups and delayed events can keep an ad serving
+briefly after it reaches its goal, while invoices enforce the spend cap.
+
+The [publisher](../../crates/workers/src/publisher.rs) currently emits a
+GSP rank and clearing price. The
+[storefront selector](../../sdk/src/decision.js) picks by tier, pacing and
+weight, while the billing worker charges the configured campaign rate.
+Before exposing auctions, test that the same eligible winner and clearing
+price carry through delivery, verified usage, billing, and reporting.
+
+## Add live decisions where they pay off
+
+Enable live decisions per placement when a paid campaign needs rules that
+must consult current shared state, such as a cross-page sponsor cap or
+tighter delivery control. The default campaign uses the CDN path. The
+[decision service](../../crates/decision/README.md) currently reads a
+catalog file at startup. Before a live pilot, have publishing produce a
+versioned catalog that can be swapped atomically and matches the storefront
+setup. Keep the 150 ms client deadline and the existing bounded Valkey
+budget. Read candidates from memory and keep reporting SQL off the request
+path. For a live placement whose paid campaign requires a live-only cap,
+the cached fallback must remain eligible without that cap.
+
+Verify live cap enforcement under concurrent traffic, and check that
+timeouts and failed catalog reloads preserve an eligible fallback. The
+[country and spend sync draft](https://github.com/jsfpechar-ops/merchant/pull/16)
+adds periodic spend updates. Treat that spend as delayed when selling a
+campaign. Run the existing [decision benchmark](../../bench/decision-load/README.md)
+before promoting a live role into the same release artifact.
+
 ## Implementation and verification order
 
 1. Extract callable startup and shutdown entry points from
@@ -81,8 +132,11 @@ test. A paid banner uses the existing sponsorship disclosure rules.
    and an in-flight publish. Record total application peak RSS, CPU, setup
    readiness time, collector response p95, dashboard query p95, and
    event-to-dashboard p95. Compare seen, persisted, and deduplicated event
-   counts. Check the existing [SLOs](../ARCHITECTURE.md).
-   Use the measurements to decide where further optimization is needed.
+   counts. Check the existing [SLOs](../ARCHITECTURE.md). Track CDN cache
+   hit rate, setup/creative bytes transferred, and origin fetches. Estimate
+   the monthly bill from host, storage, backup, CDN and egress costs at the
+   pilot's event and traffic volumes. Record cost per million accepted
+   measurement events at that volume so deployment options are comparable.
 4. Review the [preflight draft](https://github.com/jsfpechar-ops/merchant/pull/11).
    Extend its smoke test for the combined deployment, then ship the one
    executable through the existing release and staging path. Verify that
@@ -94,3 +148,8 @@ test. A paid banner uses the existing sponsorship disclosure rules.
    stopped. Record time to first live ad from a freshly connected shop.
    Reuse applicable onboarding work from
    [the self-serve draft](https://github.com/jsfpechar-ops/merchant/pull/17).
+6. Run a paid CPM pilot with a deterministic mix of valid, duplicate,
+   and invalid events. Verify the served placement and sponsor disclosure,
+   compare verified counts and billed minor units to the campaign and
+   invoice, and verify that the house creative takes over after the paid
+   campaign becomes ineligible. Repeat with the collector interrupted.
