@@ -17,6 +17,9 @@ and streamed CSV/XLSX exports over the `sc-db` repositories and the `sc-analytic
 | `GET`/`POST` | `/campaigns/{id}/line-items` | Line items (tier 1–4, targeting) |
 | `GET`/`POST` | `/creatives`, `/media/upload`, `/media/{hash}` | Banner builder with magic-byte checked images |
 | `GET`/`POST` | `/first-banner` | Guided first paid banner: one resumable draft per shop (`draft_key`), saved in place so a resubmit never duplicates rows; 422 with field errors, no rows written on invalid input |
+| `POST` | `/first-banner/publish` | Publish the saved banner after the readiness check (kill switch, complete draft, House fallback). A refused publish returns 422 and writes nothing; a publish already in flight is not re-enqueued |
+| `POST` | `/first-banner/pause` | Pause the live paid campaign and republish the storefront without it (House fallback takes over) |
+| `POST` | `/first-banner/rollback` | Roll back to the previous live setup as the next version; refused (422) if that setup would revive a paused or ended campaign |
 | `GET`/`POST` | `/publishes`, `/shops/{id}/publish`, `/publishes/{id}/rollback` | Publish history, requests and rollback |
 | `GET` | `/reports/{report}` | Any of the six standard reports |
 | `GET` | `/api/v1/reports/{report}` | Same report as JSON |

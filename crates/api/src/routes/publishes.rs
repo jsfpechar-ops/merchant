@@ -86,6 +86,20 @@ pub async fn publish_from_form(
     Ok(Redirect::to(&format!("/publishes?shop_id={shop_id}")).into_response())
 }
 
+/// The compile request every publish path enqueues, so a dashboard publish and a guided first-banner
+/// publish carry the same shop settings into the worker.
+pub(crate) fn publish_request_payload(shop: &shops::ShopRow, reason: &str) -> serde_json::Value {
+    json!({
+        "schema": 3,
+        "reason": reason,
+        "shop_id": shop.id,
+        "platform": shop.platform,
+        "currency": shop.currency,
+        "time_zone": shop.time_zone,
+        "kill": shop.kill_switch,
+    })
+}
+
 /// Enqueues a compile request. The `sc-workers` outbox dispatcher consumes it and drives
 /// `compile_and_publish`, so the dashboard never blocks on a CDN push.
 pub(crate) async fn request_publish_for(
@@ -101,15 +115,7 @@ pub(crate) async fn request_publish_for(
         .map_err(|error| ApiError::internal("load shop", error))?
         .ok_or_else(|| ApiError::not_found("shop not found"))?;
 
-    let request = json!({
-        "schema": 3,
-        "reason": reason,
-        "shop_id": shop.id,
-        "platform": shop.platform,
-        "currency": shop.currency,
-        "time_zone": shop.time_zone,
-        "kill": shop.kill_switch,
-    });
+    let request = publish_request_payload(&shop, reason);
 
     crate::actions::gate(
         state,

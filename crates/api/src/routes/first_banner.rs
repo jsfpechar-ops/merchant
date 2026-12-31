@@ -9,20 +9,25 @@ use crate::auth::AuthContext;
 use crate::forms::parse_flag;
 use crate::routes::creatives::{store_simple_variants, StoredVariants};
 use crate::routes::dashboard::PLACEMENT_FORMATS;
+use crate::routes::publishes::{publish_request_payload, request_publish_for};
 use crate::routes::{nav, record_audit, require_merchant, require_write, shop_options, shops_for};
 use crate::templates::{FieldError, FirstBannerTemplate, PlacementOption, SponsorChoice};
 use crate::{render_with_status, ApiError, ApiResult, AppState};
 use axum::extract::{Multipart, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
+use axum::Form;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sc_core::ad_rules::validate_safe_href;
+use sc_core::state_machines::{CampaignEvent, CreativeEvent};
 use sc_db::repos::first_banner_drafts::{
-    self, DraftRejected, FirstBannerDraftRow, SaveFirstBannerDraftInput,
+    self, DraftRejected, FirstBannerDraftRow, FirstBannerReadiness, SaveFirstBannerDraftInput,
 };
 use sc_db::repos::placements::{self, PlacementRow};
+use sc_db::repos::publishes::PublishRow;
 use sc_db::repos::shops::ShopRow;
 use sc_db::repos::sponsors::{self, SponsorRow};
+use sc_db::repos::{campaigns, creatives, publishes, shops};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -54,6 +59,21 @@ pub struct FirstBannerQuery {
     pub draft_key: Option<String>,
     #[serde(default)]
     pub saved: Option<String>,
+    #[serde(default)]
+    pub published: Option<String>,
+    #[serde(default)]
+    pub paused: Option<String>,
+    #[serde(default)]
+    pub rolled_back: Option<String>,
+}
+
+/// The body of the publish, pause and rollback forms. Only the shop and the draft key travel.
+#[derive(Debug, Deserialize)]
+pub struct FirstBannerActionForm {
+    #[serde(default)]
+    pub shop_id: String,
+    #[serde(default)]
+    pub draft_key: String,
 }
 
 /// Number of minor-unit decimal places the currency uses: `2` for `CZK 250.00`, `0` for `JPY 500`.
@@ -308,6 +328,11 @@ struct PageData {
     placements: Vec<PlacementRow>,
     sponsors: Vec<SponsorRow>,
     draft: Option<FirstBannerDraftRow>,
+    /// Set whenever a shop is selected, even without a draft, so a publish of a missing draft is
+    /// refused with the same requirement list as any other.
+    readiness: Option<FirstBannerReadiness>,
+    publishes: Vec<PublishRow>,
+    domains: Vec<String>,
 }
 
 async fn load_page_data(
@@ -335,10 +360,30 @@ async fn load_page_data(
         first_banner_drafts::get_first_banner_draft(&state.pool, ctx.tenant_id, shop.id, draft_key)
             .await
             .map_err(|error| ApiError::internal("load first banner draft", error))?;
+    let readiness = first_banner_drafts::check_first_banner_publish_readiness(
+        &state.pool,
+        ctx.tenant_id,
+        shop.id,
+        draft_key,
+    )
+    .await
+    .map_err(|error| ApiError::internal("check publish readiness", error))?;
+    let publishes = publishes::list_publishes(&state.pool, ctx.tenant_id, shop.id)
+        .await
+        .map_err(|error| ApiError::internal("list publishes", error))?;
+    let domains = shops::list_shop_domains(&state.pool, ctx.tenant_id, shop.id)
+        .await
+        .map_err(|error| ApiError::internal("list shop domains", error))?
+        .into_iter()
+        .map(|row| row.domain)
+        .collect();
     Ok(PageData {
         placements,
         sponsors,
         draft,
+        readiness: Some(readiness),
+        publishes,
+        domains,
     })
 }
 
@@ -350,6 +395,8 @@ struct FormView<'a> {
     form: &'a FirstBannerForm,
     errors: Vec<FieldError>,
     saved: bool,
+    publish_notice: String,
+    publish_refused: bool,
 }
 
 fn render_form(view: FormView<'_>, status: StatusCode) -> ApiResult<Response> {
@@ -363,6 +410,11 @@ fn render_form(view: FormView<'_>, status: StatusCode) -> ApiResult<Response> {
         Some((Some(starts_at), Some(ends_at))) => confirmed_window(starts_at, ends_at, &time_zone),
         _ => String::new(),
     };
+    let readiness = view.data.readiness.as_ref();
+    let publish = publish_summary(&view.data.publishes);
+    let can_write = view.ctx.can_write();
+    let preview_url =
+        storefront_preview_url(&view.data.domains, &view.form.draft_key).unwrap_or_default();
 
     render_with_status(
         status,
@@ -374,6 +426,31 @@ fn render_form(view: FormView<'_>, status: StatusCode) -> ApiResult<Response> {
             draft_key: view.form.draft_key.clone(),
             saved: view.saved,
             status: draft.map(|row| row.status.clone()).unwrap_or_default(),
+            has_draft: draft.is_some(),
+            publish_notice: view.publish_notice,
+            publish_refused: view.publish_refused,
+            publish_ready: readiness.is_some_and(|row| row.is_ready()),
+            publish_missing: readiness
+                .map(|row| row.missing_requirements.clone())
+                .unwrap_or_default(),
+            campaign_state: readiness
+                .and_then(|row| row.campaign_state.clone())
+                .unwrap_or_default(),
+            creative_state: readiness
+                .and_then(|row| row.creative_state.clone())
+                .unwrap_or_default(),
+            publish_status: publish.status,
+            publish_label: publish.label,
+            publish_button_label: if publish.can_retry {
+                "Retry publish".to_string()
+            } else {
+                "Publish".to_string()
+            },
+            can_publish: can_write && draft.is_some(),
+            can_pause: can_write
+                && readiness.is_some_and(|row| row.campaign_state.as_deref() == Some("live")),
+            can_rollback: can_write && publish.live.is_some(),
+            preview_url,
             errors: view.errors,
             presets: preset_options(&view.form.placement_preset),
             placements: placement_options(view.data, view.form.placement_id.trim()),
@@ -486,9 +563,24 @@ pub async fn page(
             form: &form,
             errors: Vec::new(),
             saved: query.saved.as_deref() == Some("1"),
+            publish_notice: publish_notice(&query).to_string(),
+            publish_refused: false,
         },
         StatusCode::OK,
     )
+}
+
+/// The one-line confirmation shown after a publish, pause or rollback redirect.
+fn publish_notice(query: &FirstBannerQuery) -> &'static str {
+    if query.published.as_deref() == Some("1") {
+        "Publish requested. The storefront setup compiles next; the status below shows when it is verified live."
+    } else if query.paused.as_deref() == Some("1") {
+        "Paid delivery is paused. The storefront setup is being republished without the paid banner."
+    } else if query.rolled_back.as_deref() == Some("1") {
+        "Rolled back. The previous live setup is being republished as a new version."
+    } else {
+        ""
+    }
 }
 
 /// The validated, parsed submission. Every amount and instant is already in its final type.
@@ -789,6 +881,8 @@ fn invalid_submission(
             form,
             errors,
             saved: false,
+            publish_notice: String::new(),
+            publish_refused: false,
         },
         StatusCode::UNPROCESSABLE_ENTITY,
     )
@@ -1027,9 +1121,696 @@ pub async fn save(
     )
 }
 
+fn parse_action_shop(raw: &str) -> ApiResult<i64> {
+    raw.trim()
+        .parse::<i64>()
+        .map_err(|_| ApiError::bad_request("shop_id must be an integer"))
+}
+
+fn form_for(shop: &ShopRow, data: &PageData, draft_key: &str) -> FirstBannerForm {
+    match data.draft.as_ref() {
+        Some(row) => FirstBannerForm::from_draft(row, &data.placements),
+        None => FirstBannerForm::blank(Some(shop), draft_key),
+    }
+}
+
+/// What the publish section shows, derived only from the newest persisted publish of the shop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublishSummary {
+    status: String,
+    label: String,
+    can_retry: bool,
+    /// `(publish id, version)` of the live setup, which is the only thing a rollback can target.
+    live: Option<(i64, i64)>,
+}
+
+fn latest_publish(rows: &[PublishRow]) -> Option<&PublishRow> {
+    rows.iter().max_by_key(|row| row.version)
+}
+
+/// A publish the worker has not finished. A second click on the same draft must not enqueue
+/// another version while one of these is still moving.
+fn is_in_flight(state: &str) -> bool {
+    matches!(state, "requested" | "compiling" | "pushing")
+}
+
+fn publish_summary(rows: &[PublishRow]) -> PublishSummary {
+    let live = rows
+        .iter()
+        .find(|row| row.state == "live")
+        .map(|row| (row.id, row.version));
+    let Some(latest) = latest_publish(rows) else {
+        return PublishSummary {
+            status: "not_published".to_string(),
+            label: "Not published yet".to_string(),
+            can_retry: false,
+            live,
+        };
+    };
+    let version = latest.version;
+    let state = latest.state.as_str();
+    let (label, can_retry) = match state {
+        "requested" => (format!("Queued for publish (v{version})"), false),
+        "compiling" => (format!("Compiling storefront setup (v{version})"), false),
+        "pushing" => (format!("Pushing storefront setup (v{version})"), false),
+        "live" => (format!("Verified live (v{version})"), false),
+        "partially_live" | "failed" => (
+            format!("Publish needs attention ({state}, v{version}) — safe to retry"),
+            true,
+        ),
+        "invalid" => (
+            format!("Publish rejected by validation (invalid, v{version}) — safe to retry once the banner is fixed"),
+            true,
+        ),
+        other => (format!("{other} (v{version})"), false),
+    };
+    PublishSummary {
+        status: state.to_string(),
+        label,
+        can_retry,
+        live,
+    }
+}
+
+/// `https://{domain}/?sc_preview=1&sc_draft={key}` for the first shop domain that yields a valid
+/// `https:` link. A bare host is expected, so a stored scheme is stripped and a path is refused.
+fn storefront_preview_url(domains: &[String], draft_key: &str) -> Option<String> {
+    domains.iter().find_map(|raw| {
+        let trimmed = raw.trim();
+        let host = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .unwrap_or(trimmed)
+            .trim_end_matches('/');
+        let plain_host = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        if !plain_host {
+            return None;
+        }
+        let url = format!("https://{host}/?sc_preview=1&sc_draft={draft_key}");
+        validate_safe_href(&url).ok().map(|()| url)
+    })
+}
+
+/// The campaigns a compiled setup carries, so a rollback can check that each one is still live.
+fn campaign_ids_in_setup(setup: &Value) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for placement in setup
+        .get("placements")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for candidate in placement
+            .get("candidates")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = candidate.get("campaign_id").and_then(Value::as_i64) {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+const CREATIVE_FROM_UPLOADED: &[CreativeEvent] = &[
+    CreativeEvent::StartProcessing,
+    CreativeEvent::ChecksPassed,
+    CreativeEvent::Approve,
+];
+const CREATIVE_FROM_PROCESSING: &[CreativeEvent] =
+    &[CreativeEvent::ChecksPassed, CreativeEvent::Approve];
+const CREATIVE_FROM_READY: &[CreativeEvent] = &[CreativeEvent::Approve];
+const CAMPAIGN_FROM_DRAFT: &[CampaignEvent] =
+    &[CampaignEvent::Submit, CampaignEvent::ChecksPassedNow];
+const CAMPAIGN_FROM_IN_REVIEW: &[CampaignEvent] = &[CampaignEvent::ChecksPassedNow];
+const CAMPAIGN_FROM_SCHEDULED: &[CampaignEvent] = &[CampaignEvent::StartTimeReached];
+const CAMPAIGN_FROM_PAUSED: &[CampaignEvent] = &[CampaignEvent::Resume];
+const NO_EVENTS: &[CreativeEvent] = &[];
+const NO_CAMPAIGN_EVENTS: &[CampaignEvent] = &[];
+
+/// The creative transitions that carry an uploaded banner to `approved`, from the state it is in.
+fn creative_events_to_approve(current: &str) -> Option<&'static [CreativeEvent]> {
+    match current {
+        "uploaded" => Some(CREATIVE_FROM_UPLOADED),
+        "processing" => Some(CREATIVE_FROM_PROCESSING),
+        "ready" => Some(CREATIVE_FROM_READY),
+        "approved" | "in_use" => Some(NO_EVENTS),
+        _ => None,
+    }
+}
+
+/// The campaign transitions that bring a saved campaign to `live`. A paused campaign resumes and a
+/// scheduled one starts now; `exhausted`, `completed`, `cancelled` and `archived` cannot.
+fn campaign_events_to_live(current: &str) -> Option<&'static [CampaignEvent]> {
+    match current {
+        "draft" => Some(CAMPAIGN_FROM_DRAFT),
+        "in_review" => Some(CAMPAIGN_FROM_IN_REVIEW),
+        "scheduled" => Some(CAMPAIGN_FROM_SCHEDULED),
+        "paused" => Some(CAMPAIGN_FROM_PAUSED),
+        "live" => Some(NO_CAMPAIGN_EVENTS),
+        _ => None,
+    }
+}
+
+fn stale_state_conflict() -> ApiError {
+    ApiError::unprocessable(
+        "The banner changed while it was being published. Reload the page and try again.",
+    )
+}
+
+/// Walks the creative to `approved`, one audited transition at a time. Returns whether it moved.
+async fn approve_creative(
+    state: &AppState,
+    ctx: &AuthContext,
+    creative_id: i64,
+    current: &str,
+) -> ApiResult<bool> {
+    let events = creative_events_to_approve(current).ok_or_else(|| {
+        ApiError::unprocessable(format!(
+            "The banner image is {current} and cannot be published; save a new draft with a fresh image."
+        ))
+    })?;
+    for event in events {
+        creatives::transition_creative_state(
+            &state.pool,
+            ctx.tenant_id,
+            creative_id,
+            *event,
+            &ctx.audit_actor(),
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, creative_id, "creative transition refused during publish");
+            stale_state_conflict()
+        })?;
+    }
+    Ok(!events.is_empty())
+}
+
+/// Walks the campaign to `live` through the state machine, so every step has its own
+/// `state_transitions` row. Returns whether it moved.
+async fn set_campaign_live(
+    state: &AppState,
+    ctx: &AuthContext,
+    campaign_id: i64,
+    current: &str,
+) -> ApiResult<bool> {
+    let events = campaign_events_to_live(current).ok_or_else(|| {
+        ApiError::unprocessable(format!(
+            "The banner's campaign is {current} and cannot go live; save the banner as a new draft."
+        ))
+    })?;
+    for event in events {
+        campaigns::transition_campaign_state(
+            &state.pool,
+            ctx.tenant_id,
+            campaign_id,
+            *event,
+            &ctx.audit_actor(),
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, campaign_id, "campaign transition refused during publish");
+            stale_state_conflict()
+        })?;
+    }
+    Ok(!events.is_empty())
+}
+
+/// Refuses a rollback that would revive a banner the merchant has paused or ended since the live
+/// setup was compiled. A rollback republishes the older setup verbatim, so without this check it
+/// would bring back paid delivery that was switched off.
+async fn rollback_blockers(
+    state: &AppState,
+    ctx: &AuthContext,
+    shop_id: i64,
+    live_version: i64,
+) -> ApiResult<Vec<String>> {
+    let restored =
+        publishes::restorable_setup_for_rollback(&state.pool, ctx.tenant_id, shop_id, live_version)
+            .await
+            .map_err(|error| ApiError::internal("load setup to restore", error))?;
+    let Some(restored) = restored else {
+        return Ok(Vec::new());
+    };
+    let mut blockers = Vec::new();
+    for campaign_id in campaign_ids_in_setup(&restored) {
+        let campaign = campaigns::get_campaign(&state.pool, ctx.tenant_id, campaign_id)
+            .await
+            .map_err(|error| ApiError::internal("load restored campaign", error))?;
+        match campaign {
+            Some(row) if row.state == "live" => {}
+            Some(row) => blockers.push(format!(
+                "Rolling back would bring back the banner from campaign #{campaign_id}, which is {}. Resume that campaign or publish a new setup instead.",
+                row.state
+            )),
+            None => blockers.push(format!(
+                "Rolling back would bring back a banner from campaign #{campaign_id}, which no longer exists."
+            )),
+        }
+    }
+    Ok(blockers)
+}
+
+/// Publishes the saved banner. Every requirement is checked before anything changes; a refused
+/// publish re-renders the page with the full list and writes nothing.
+pub async fn publish(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Form(form): Form<FirstBannerActionForm>,
+) -> ApiResult<Response> {
+    require_merchant(&ctx)?;
+    require_write(&ctx)?;
+
+    let shops = shops_for(&state, ctx.tenant_id).await?;
+    let shop = owned_shop(&shops, parse_action_shop(&form.shop_id)?)?;
+    let draft_key = normalize_draft_key(&form.draft_key).map_err(ApiError::bad_request)?;
+    let data = load_page_data(&state, &ctx, Some(shop), &draft_key).await?;
+    let readiness = data
+        .readiness
+        .clone()
+        .ok_or_else(|| ApiError::internal("publish readiness", "shop loaded without readiness"))?;
+
+    if !readiness.is_ready() {
+        let view_form = form_for(shop, &data, &draft_key);
+        return render_form(
+            FormView {
+                ctx: &ctx,
+                shops: &shops,
+                shop: Some(shop),
+                data: &data,
+                form: &view_form,
+                errors: Vec::new(),
+                saved: false,
+                publish_notice: String::new(),
+                publish_refused: true,
+            },
+            StatusCode::UNPROCESSABLE_ENTITY,
+        );
+    }
+
+    let draft = data
+        .draft
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("publish draft", "ready publish without a draft"))?;
+    let (Some(campaign_id), Some(creative_id)) = (draft.campaign_id, draft.creative_id) else {
+        return Err(ApiError::internal(
+            "publish draft",
+            "ready publish without a campaign or creative",
+        ));
+    };
+    let (Some(creative_state), Some(campaign_state)) = (
+        readiness.creative_state.as_deref(),
+        readiness.campaign_state.as_deref(),
+    ) else {
+        return Err(ApiError::internal(
+            "publish readiness",
+            "ready publish without campaign or creative state",
+        ));
+    };
+
+    crate::actions::gate(
+        &state,
+        &ctx,
+        DashboardAction::RequestPublish,
+        Some(shop.id),
+        json!({ "shop_id": shop.id, "draft_key": draft_key, "campaign_id": campaign_id }),
+    )
+    .await?;
+
+    let creative_moved = approve_creative(&state, &ctx, creative_id, creative_state).await?;
+    let campaign_moved = set_campaign_live(&state, &ctx, campaign_id, campaign_state).await?;
+
+    let in_flight = latest_publish(&data.publishes).is_some_and(|row| is_in_flight(&row.state));
+    if in_flight && !creative_moved && !campaign_moved {
+        return Ok(Redirect::to(&format!(
+            "/first-banner?shop_id={}&draft_key={draft_key}&published=1",
+            shop.id
+        ))
+        .into_response());
+    }
+
+    let payload = publish_request_payload(shop, "first_banner_publish");
+    let (publish_id, version) = publishes::request_publish(
+        &state.pool,
+        ctx.tenant_id,
+        shop.id,
+        &payload,
+        &ctx.audit_actor(),
+    )
+    .await
+    .map_err(|error| ApiError::internal("request first banner publish", error))?;
+
+    record_audit(
+        &state,
+        &ctx,
+        Some(shop.id),
+        "first_banner.publish_requested",
+        &json!({
+            "draft_key": draft_key,
+            "campaign_id": campaign_id,
+            "creative_id": creative_id,
+            "publish_id": publish_id,
+            "version": version,
+        }),
+    )
+    .await?;
+
+    Ok(Redirect::to(&format!(
+        "/first-banner?shop_id={}&draft_key={draft_key}&published=1",
+        shop.id
+    ))
+    .into_response())
+}
+
+/// Pauses the paid campaign and immediately republishes the storefront setup without it, so the
+/// House fallback takes over on the next version.
+pub async fn pause(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Form(form): Form<FirstBannerActionForm>,
+) -> ApiResult<Response> {
+    require_merchant(&ctx)?;
+    require_write(&ctx)?;
+
+    let shops = shops_for(&state, ctx.tenant_id).await?;
+    let shop = owned_shop(&shops, parse_action_shop(&form.shop_id)?)?;
+    let draft_key = normalize_draft_key(&form.draft_key).map_err(ApiError::bad_request)?;
+
+    let draft = first_banner_drafts::get_first_banner_draft(
+        &state.pool,
+        ctx.tenant_id,
+        shop.id,
+        &draft_key,
+    )
+    .await
+    .map_err(|error| ApiError::internal("load first banner draft", error))?;
+    let campaign_id = draft
+        .and_then(|row| row.campaign_id)
+        .ok_or_else(|| ApiError::unprocessable("This banner has no paid campaign to pause yet."))?;
+    let campaign = campaigns::get_campaign(&state.pool, ctx.tenant_id, campaign_id)
+        .await
+        .map_err(|error| ApiError::internal("load campaign", error))?
+        .filter(|row| row.shop_id == shop.id)
+        .ok_or_else(|| ApiError::not_found("campaign not found"))?;
+    if campaign.state != "live" {
+        return Err(ApiError::unprocessable(format!(
+            "Only a live campaign can be paused; this campaign is {}.",
+            campaign.state
+        )));
+    }
+
+    crate::actions::gate(
+        &state,
+        &ctx,
+        DashboardAction::TransitionCampaign,
+        Some(shop.id),
+        json!({ "shop_id": shop.id, "campaign_id": campaign_id, "event": CampaignEvent::Pause.as_str() }),
+    )
+    .await?;
+    campaigns::transition_campaign_state(
+        &state.pool,
+        ctx.tenant_id,
+        campaign_id,
+        CampaignEvent::Pause,
+        &ctx.audit_actor(),
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, campaign_id, "campaign pause refused");
+        stale_state_conflict()
+    })?;
+
+    let (publish_id, version) =
+        request_publish_for(&state, &ctx, shop.id, "first_banner_pause").await?;
+
+    record_audit(
+        &state,
+        &ctx,
+        Some(shop.id),
+        "first_banner.paused",
+        &json!({
+            "draft_key": draft_key,
+            "campaign_id": campaign_id,
+            "publish_id": publish_id,
+            "version": version,
+        }),
+    )
+    .await?;
+
+    Ok(Redirect::to(&format!(
+        "/first-banner?shop_id={}&draft_key={draft_key}&paused=1",
+        shop.id
+    ))
+    .into_response())
+}
+
+/// Rolls the storefront back to the previous live setup. The rollback is recorded and the restored
+/// setup is enqueued as the next monotonic version in one transaction.
+pub async fn rollback(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Form(form): Form<FirstBannerActionForm>,
+) -> ApiResult<Response> {
+    require_merchant(&ctx)?;
+    require_write(&ctx)?;
+
+    let shops = shops_for(&state, ctx.tenant_id).await?;
+    let shop = owned_shop(&shops, parse_action_shop(&form.shop_id)?)?;
+    let draft_key = normalize_draft_key(&form.draft_key).map_err(ApiError::bad_request)?;
+
+    let rows = publishes::list_publishes(&state.pool, ctx.tenant_id, shop.id)
+        .await
+        .map_err(|error| ApiError::internal("list publishes", error))?;
+    let (live_id, live_version) = rows
+        .iter()
+        .find(|row| row.state == "live")
+        .map(|row| (row.id, row.version))
+        .ok_or_else(|| {
+            ApiError::unprocessable("There is no live storefront setup to roll back.")
+        })?;
+
+    let blockers = rollback_blockers(&state, &ctx, shop.id, live_version).await?;
+    if !blockers.is_empty() {
+        return Err(ApiError::unprocessable(blockers.join(" ")));
+    }
+
+    crate::actions::gate(
+        &state,
+        &ctx,
+        DashboardAction::RollbackPublish,
+        Some(shop.id),
+        json!({ "shop_id": shop.id, "publish_id": live_id }),
+    )
+    .await?;
+
+    let (_, new_publish_id, new_version) =
+        publishes::rollback_and_republish(&state.pool, ctx.tenant_id, live_id, &ctx.audit_actor())
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, live_id, "first banner rollback refused");
+                ApiError::unprocessable(
+            "The live setup changed while it was being rolled back. Reload the page and try again.",
+        )
+            })?;
+
+    record_audit(
+        &state,
+        &ctx,
+        Some(shop.id),
+        "first_banner.rolled_back",
+        &json!({
+            "draft_key": draft_key,
+            "publish_id": live_id,
+            "new_publish_id": new_publish_id,
+            "new_version": new_version,
+        }),
+    )
+    .await?;
+
+    Ok(Redirect::to(&format!(
+        "/first-banner?shop_id={}&draft_key={draft_key}&rolled_back=1",
+        shop.id
+    ))
+    .into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn publish_row(id: i64, version: i64, state: &str) -> PublishRow {
+        PublishRow {
+            id,
+            tenant_id: 1,
+            shop_id: 2,
+            version,
+            state: state.to_string(),
+            state_version: 1,
+        }
+    }
+
+    #[test]
+    fn an_unpublished_shop_reads_not_published() {
+        let summary = publish_summary(&[]);
+        assert_eq!(summary.status, "not_published");
+        assert_eq!(summary.label, "Not published yet");
+        assert!(!summary.can_retry);
+        assert_eq!(summary.live, None);
+    }
+
+    #[test]
+    fn the_newest_version_decides_the_label_not_list_order() {
+        let rows = [
+            publish_row(10, 1, "live"),
+            publish_row(11, 3, "requested"),
+            publish_row(12, 2, "superseded"),
+        ];
+        let summary = publish_summary(&rows);
+        assert_eq!(summary.status, "requested");
+        assert_eq!(summary.label, "Queued for publish (v3)");
+        assert_eq!(summary.live, Some((10, 1)));
+    }
+
+    #[test]
+    fn in_flight_and_live_states_have_their_own_labels() {
+        assert_eq!(
+            publish_summary(&[publish_row(1, 1, "compiling")]).label,
+            "Compiling storefront setup (v1)"
+        );
+        let live = publish_summary(&[publish_row(4, 4, "live")]);
+        assert_eq!(live.label, "Verified live (v4)");
+        assert!(!live.can_retry);
+        assert_eq!(live.live, Some((4, 4)));
+    }
+
+    #[test]
+    fn a_failed_or_partial_publish_is_actionable_and_retryable() {
+        for state in ["failed", "partially_live"] {
+            let summary = publish_summary(&[publish_row(7, 2, state)]);
+            assert!(summary.can_retry, "{state} must offer a retry");
+            assert!(summary.label.contains("safe to retry"), "{}", summary.label);
+            assert!(summary.label.contains("v2"));
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_or_superseded_publish_is_not_offered_as_live() {
+        let summary = publish_summary(&[publish_row(3, 3, "rolled_back")]);
+        assert_eq!(summary.label, "rolled_back (v3)");
+        assert!(!summary.can_retry);
+        assert_eq!(summary.live, None);
+    }
+
+    #[test]
+    fn only_in_flight_states_suppress_a_duplicate_enqueue() {
+        for state in ["requested", "compiling", "pushing"] {
+            assert!(is_in_flight(state), "{state}");
+        }
+        for state in ["live", "failed", "partially_live", "invalid", "rolled_back"] {
+            assert!(!is_in_flight(state), "{state}");
+        }
+    }
+
+    #[test]
+    fn the_preview_link_is_https_and_uses_the_first_usable_domain() {
+        let domains = vec![
+            "  ".to_string(),
+            "https://shop.example.cz/".to_string(),
+            "other.example.cz".to_string(),
+        ];
+        assert_eq!(
+            storefront_preview_url(&domains, "first-banner").as_deref(),
+            Some("https://shop.example.cz/?sc_preview=1&sc_draft=first-banner")
+        );
+    }
+
+    #[test]
+    fn no_domain_means_no_preview_link() {
+        assert_eq!(storefront_preview_url(&[], "first-banner"), None);
+        assert_eq!(
+            storefront_preview_url(&["shop.example.cz/path".to_string()], "first-banner"),
+            None
+        );
+        assert_eq!(
+            storefront_preview_url(&["http:/".to_string()], "first-banner"),
+            None
+        );
+    }
+
+    #[test]
+    fn campaign_ids_are_read_from_every_candidate_of_the_setup() {
+        let setup = json!({
+            "placements": [
+                { "candidates": [{ "campaign_id": 9 }, { "campaign_id": 4 }] },
+                { "candidates": [{ "campaign_id": 9 }, { "li": 1 }] },
+            ]
+        });
+        assert_eq!(campaign_ids_in_setup(&setup), vec![4, 9]);
+        assert!(campaign_ids_in_setup(&json!({ "schema": 3 })).is_empty());
+    }
+
+    #[test]
+    fn creative_and_campaign_paths_reach_approved_and_live_only() {
+        assert_eq!(
+            creative_events_to_approve("uploaded"),
+            Some(CREATIVE_FROM_UPLOADED)
+        );
+        assert_eq!(creative_events_to_approve("approved"), Some(NO_EVENTS));
+        assert_eq!(creative_events_to_approve("retired"), None);
+
+        assert_eq!(campaign_events_to_live("draft"), Some(CAMPAIGN_FROM_DRAFT));
+        assert_eq!(
+            campaign_events_to_live("paused"),
+            Some(CAMPAIGN_FROM_PAUSED)
+        );
+        assert_eq!(campaign_events_to_live("exhausted"), None);
+        assert_eq!(campaign_events_to_live("completed"), None);
+    }
+
+    #[test]
+    fn the_notice_follows_the_redirect_that_brought_the_merchant_back() {
+        let query = |published: Option<&str>, paused: Option<&str>, rolled_back: Option<&str>| {
+            FirstBannerQuery {
+                shop_id: None,
+                draft_key: None,
+                saved: None,
+                published: published.map(str::to_string),
+                paused: paused.map(str::to_string),
+                rolled_back: rolled_back.map(str::to_string),
+            }
+        };
+        assert!(publish_notice(&query(Some("1"), None, None)).starts_with("Publish requested"));
+        assert!(
+            publish_notice(&query(None, Some("1"), None)).starts_with("Paid delivery is paused")
+        );
+        assert!(publish_notice(&query(None, None, Some("1"))).starts_with("Rolled back"));
+        assert_eq!(publish_notice(&query(None, None, None)), "");
+    }
+
+    #[test]
+    fn the_first_banner_template_never_renders_unescaped_or_inline_script() {
+        let template = include_str!("../../templates/first_banner.html");
+        assert!(
+            !template.contains("|safe"),
+            "first_banner.html must not use |safe"
+        );
+        assert!(
+            !template.contains("innerHTML"),
+            "first_banner.html must not use innerHTML"
+        );
+        assert!(
+            !template.contains("<script"),
+            "first_banner.html must not carry inline script"
+        );
+    }
 
     #[test]
     fn money_parses_exact_minor_units_for_each_currency_scale() {
