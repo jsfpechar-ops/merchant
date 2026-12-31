@@ -12,6 +12,7 @@ pub mod outbox;
 pub mod pacing;
 pub mod publisher;
 pub mod scheduled_reports;
+pub mod service;
 pub mod sivt;
 pub mod slot_health;
 pub mod weekly_report;

@@ -10,6 +10,7 @@ pub mod forms;
 pub mod media;
 pub mod read_model;
 pub mod routes;
+pub mod service;
 pub mod stripe;
 pub mod templates;
 
