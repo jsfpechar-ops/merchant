@@ -1,5 +1,6 @@
 //! Campaign repository, including the optimistic-locked state machine.
 
+use crate::repos::sponsors;
 use anyhow::Context;
 use chrono::Utc;
 use sc_core::state_machines::{CampaignEvent, CampaignState, StateTransitionRecord};
@@ -55,12 +56,35 @@ pub fn parse_campaign_state(raw: &str) -> anyhow::Result<CampaignState> {
     })
 }
 
+#[derive(Debug)]
+pub struct CreatedSponsoredCampaign {
+    pub campaign_id: i64,
+    pub sponsor: sponsors::SponsorRow,
+}
+
+#[derive(Debug)]
+pub enum SponsoredCampaignError {
+    SponsorNotFound,
+    SponsorMissingDisclosure,
+    Db(anyhow::Error),
+}
+
 pub async fn create_campaign(
     pool: &PgPool,
     tenant_id: TenantId,
     new_campaign: &NewCampaign,
 ) -> anyhow::Result<i64> {
     let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let id = create_campaign_in_tx(&mut tx, tenant_id, new_campaign).await?;
+    tx.commit().await.context("commit create campaign")?;
+    Ok(id)
+}
+
+pub async fn create_campaign_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: TenantId,
+    new_campaign: &NewCampaign,
+) -> anyhow::Result<i64> {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO campaigns \
          (tenant_id, shop_id, sponsor_id, name, kind, pricing_model, budget_minor, \
@@ -79,11 +103,86 @@ pub async fn create_campaign(
     .bind(new_campaign.overall_goal)
     .bind(new_campaign.daily_goal)
     .bind(new_campaign.paced)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .context("create campaign")?;
-    tx.commit().await.context("commit create campaign")?;
     Ok(id)
+}
+
+/// Links a new sponsored campaign to a sponsor that already exists on the same shop. The sponsor
+/// row is the disclosure source of truth, so form text never replaces its advertiser or payer.
+pub async fn create_campaign_with_existing_sponsor(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    sponsor_id: i64,
+    new_campaign: &NewCampaign,
+) -> Result<CreatedSponsoredCampaign, SponsoredCampaignError> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id)
+        .await
+        .map_err(SponsoredCampaignError::Db)?;
+
+    let sponsor =
+        sponsors::get_sponsor_for_shop_in_tx(&mut tx, tenant_id, new_campaign.shop_id, sponsor_id)
+            .await
+            .map_err(SponsoredCampaignError::Db)?
+            .ok_or(SponsoredCampaignError::SponsorNotFound)?;
+
+    if sponsor.advertiser_name.trim().is_empty() || sponsor.payer_name.trim().is_empty() {
+        return Err(SponsoredCampaignError::SponsorMissingDisclosure);
+    }
+
+    let linked = NewCampaign {
+        sponsor_id: Some(sponsor.id),
+        ..new_campaign.clone()
+    };
+    let campaign_id = create_campaign_in_tx(&mut tx, tenant_id, &linked)
+        .await
+        .map_err(SponsoredCampaignError::Db)?;
+    tx.commit()
+        .await
+        .context("commit create sponsored campaign")
+        .map_err(SponsoredCampaignError::Db)?;
+
+    Ok(CreatedSponsoredCampaign {
+        campaign_id,
+        sponsor,
+    })
+}
+
+/// Inserts the sponsor and its campaign in one transaction. If the campaign insert fails, the
+/// sponsor insert rolls back with it, so no orphan sponsor is ever committed.
+pub async fn create_campaign_with_new_sponsor(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    new_sponsor: &sponsors::NewSponsor,
+    new_campaign: &NewCampaign,
+) -> anyhow::Result<CreatedSponsoredCampaign> {
+    if new_sponsor.advertiser_name.trim().is_empty() || new_sponsor.payer_name.trim().is_empty() {
+        anyhow::bail!("a new sponsor needs a non-empty advertiser and payer");
+    }
+
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let sponsor_id = sponsors::create_sponsor_in_tx(&mut tx, tenant_id, new_sponsor).await?;
+    let linked = NewCampaign {
+        sponsor_id: Some(sponsor_id),
+        ..new_campaign.clone()
+    };
+    let campaign_id = create_campaign_in_tx(&mut tx, tenant_id, &linked).await?;
+    tx.commit()
+        .await
+        .context("commit create sponsor campaign")?;
+
+    Ok(CreatedSponsoredCampaign {
+        campaign_id,
+        sponsor: sponsors::SponsorRow {
+            id: sponsor_id,
+            tenant_id: tenant_id.as_i64(),
+            shop_id: new_sponsor.shop_id,
+            name: new_sponsor.name.clone(),
+            advertiser_name: new_sponsor.advertiser_name.clone(),
+            payer_name: new_sponsor.payer_name.clone(),
+        },
+    })
 }
 
 pub async fn list_campaigns(
