@@ -18,9 +18,10 @@ use sc_core::limits::BILLING_DAY_CLOSE_DELAY;
 use sc_core::state_machines::{BillingDayEvent, BillingDayState};
 use sc_core::TenantId;
 use sc_db::repos::billing::{
-    append_ledger_credit, campaign_spend_minor, freeze_sponsor_day_with_campaigns,
-    get_usage_snapshot, late_ivt_reference, load_billing_close_targets, BillingCloseTarget,
-    CampaignDayCloseInput, CloseSponsorDayWithCampaignsInput,
+    append_campaign_ledger_credit, append_ledger_credit, campaign_late_ivt_reference,
+    campaign_spend_minor, freeze_sponsor_day_with_campaigns, get_usage_snapshot,
+    late_ivt_reference, list_campaign_usage_snapshots_for_day, load_billing_close_targets,
+    BillingCloseTarget, CampaignDayCloseInput, CloseSponsorDayWithCampaignsInput,
 };
 use sc_db::repos::invoices::record_billing_day_closure;
 use sc_db::repos::traffic_quality::is_sivt_complete_for_day;
@@ -481,9 +482,11 @@ pub async fn close_due_days_with(
 /// sponsor-day was frozen.
 ///
 /// `usage_snapshots` is never touched (`AGENTS.md` §4): the snapshot keeps the amount the sponsor
-/// was billed, and the credit is the only correction. The reference is deterministic
-/// (`late-ivt:{shop}-{sponsor}-{day}-v{rule_version}`) and `append_ledger_credit` is idempotent on
-/// it, so a worker restart or a concurrent tick can never double-credit.
+/// was billed, and the credit is the only correction. Days with campaign detail are credited per
+/// campaign, capped at that campaign's own `billed_gross_minor`; legacy sponsor-only days keep the
+/// sponsor-level `late-ivt:{shop}-{sponsor}-{day}-v{rule_version}` credit. Every reference is
+/// deterministic and the append is idempotent on it, so a worker restart or a concurrent tick can
+/// never double-credit.
 pub async fn issue_late_ivt_credits_at(
     pool: &PgPool,
     client: &Client,
@@ -556,10 +559,94 @@ pub async fn issue_late_ivt_credits_at(
                     continue;
                 }
 
+                let campaign_snapshots = list_campaign_usage_snapshots_for_day(
+                    pool,
+                    tenant_id,
+                    shop.shop_id,
+                    sponsor_id,
+                    day,
+                )
+                .await?;
                 let sponsor_targets: Vec<&BillingCloseTarget> = shop_targets
                     .iter()
                     .filter(|target| target.sponsor_id == sponsor_id)
                     .collect();
+                if !campaign_snapshots.is_empty() {
+                    let mut issued_any = false;
+                    for delta in deltas.iter().filter(|delta| delta.sponsor_id == sponsor_id) {
+                        let Some(snapshot) = campaign_snapshots
+                            .iter()
+                            .find(|snapshot| snapshot.campaign_id == delta.campaign_id)
+                        else {
+                            continue;
+                        };
+                        let Some(target) = sponsor_targets
+                            .iter()
+                            .find(|target| target.campaign_id == delta.campaign_id)
+                        else {
+                            continue;
+                        };
+                        let raw_credit = campaign_spend_minor(
+                            &target.pricing_model,
+                            delta.late_viewables,
+                            delta.late_clicks,
+                            target.unit_rate_minor,
+                        )?;
+                        // Capped at this campaign's own billed amount: a sibling campaign's spend on the
+                        // same day can never pay for a finding on this one.
+                        let credit_minor = raw_credit.min(snapshot.billed_gross_minor).max(0);
+                        if credit_minor == 0 {
+                            continue;
+                        }
+
+                        let reference = campaign_late_ivt_reference(
+                            shop.shop_id,
+                            sponsor_id,
+                            delta.campaign_id,
+                            day,
+                            RULE_VERSION,
+                        );
+                        append_campaign_ledger_credit(
+                            pool,
+                            tenant_id,
+                            shop.shop_id,
+                            sponsor_id,
+                            delta.campaign_id,
+                            day,
+                            credit_minor,
+                            &snapshot.currency,
+                            &reference,
+                            &format!(
+                                "late SIVT finding for campaign {} on {day} (rule v{RULE_VERSION})",
+                                delta.campaign_id
+                            ),
+                        )
+                        .await?;
+                        tick.credits_issued += 1;
+                        tick.credited_minor = tick
+                            .credited_minor
+                            .checked_add(credit_minor)
+                            .context("total late-IVT credit overflows i64 minor units")?;
+                        issued_any = true;
+                    }
+                    if issued_any {
+                        record_billing_day_closure(
+                            pool,
+                            tenant_id,
+                            shop.shop_id,
+                            sponsor_id,
+                            day,
+                            BillingDayState::Frozen.as_str(),
+                            BillingDayState::Credited.as_str(),
+                            BillingDayEvent::IssueLateCredit.as_str(),
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+
+                // Legacy sponsor-only day (frozen before `0024_`): no campaign detail exists, so the
+                // credit is capped at the sponsor-level spend it was billed on.
                 let mut credit_minor: i64 = 0;
                 for delta in deltas.iter().filter(|delta| delta.sponsor_id == sponsor_id) {
                     let Some(target) = sponsor_targets

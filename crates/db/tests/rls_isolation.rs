@@ -997,6 +997,8 @@ async fn invoices_are_immutable_and_isolated_between_tenants_and_sponsors() -> a
                 description: "late SIVT".to_string(),
                 amount_minor: 450,
                 currency: "CZK".to_string(),
+                campaign_id: None,
+                billing_day: None,
             }],
         },
     )

@@ -40,6 +40,10 @@ pub struct InvoiceLineRow {
     pub description: String,
     pub amount_minor: i64,
     pub currency: String,
+    /// `NULL` for a legacy sponsor-level line.
+    pub campaign_id: Option<i64>,
+    /// `NULL` for a legacy sponsor-level line.
+    pub billing_day: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +53,8 @@ pub struct NewInvoiceLine {
     pub description: String,
     pub amount_minor: i64,
     pub currency: String,
+    pub campaign_id: Option<i64>,
+    pub billing_day: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,7 +104,8 @@ fn validate_new_invoice(invoice: &NewInvoice) -> anyhow::Result<String> {
     Ok(currency)
 }
 
-/// Sums `charge` and `credit` ledger entries for `(shop, sponsor)` inside `[start, end]`.
+/// Sums `charge` and `credit` ledger entries for `(shop, sponsor)` whose billing day falls in
+/// `[start, end]`, using the same day rule as `list_ledger_entries_for_period`.
 pub async fn ledger_period_totals(
     pool: &PgPool,
     tenant_id: TenantId,
@@ -118,8 +125,9 @@ pub async fn ledger_period_totals(
            COUNT(*)::BIGINT \
          FROM billing_ledger \
          WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 \
-           AND created_at >= $4::date::timestamptz \
-           AND created_at < ($5::date + 1)::timestamptz",
+           AND entry_type IN ('charge', 'credit') \
+           AND COALESCE(billing_day, (created_at AT TIME ZONE 'UTC')::date) >= $4 \
+           AND COALESCE(billing_day, (created_at AT TIME ZONE 'UTC')::date) <= $5",
     )
     .bind(tenant_id.as_i64())
     .bind(shop_id)
@@ -136,6 +144,40 @@ pub async fn ledger_period_totals(
         credits_minor: row.1,
         has_entries: row.2 > 0,
     })
+}
+
+/// The invoice already issued for exactly this sponsor and period, if any.
+///
+/// An issued invoice is never re-summed: a repeat issue action must return this row, so a credit
+/// that arrived later in the ledger cannot change the amount the sponsor was already invoiced.
+pub async fn get_invoice_for_period(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+) -> anyhow::Result<Option<InvoiceRow>> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let row = sqlx::query_as::<_, InvoiceRow>(
+        "SELECT id, tenant_id, shop_id, sponsor_id, invoice_number, period_start, period_end, \
+         subtotal_minor, credits_minor, total_minor, currency, issued_at \
+         FROM invoices \
+         WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 \
+           AND period_start = $4 AND period_end = $5",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(sponsor_id)
+    .bind(period_start)
+    .bind(period_end)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("look up the invoice for a period")?;
+    tx.commit()
+        .await
+        .context("commit the invoice period lookup")?;
+    Ok(row)
 }
 
 /// Creates an invoice and its lines atomically.
@@ -179,8 +221,9 @@ pub async fn create_invoice(
     for line in &invoice.lines {
         sqlx::query(
             "INSERT INTO invoice_lines \
-             (tenant_id, invoice_id, line_kind, reference_id, description, amount_minor, currency) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             (tenant_id, invoice_id, line_kind, reference_id, description, amount_minor, currency, \
+              campaign_id, billing_day) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (tenant_id, invoice_id, line_kind, reference_id) DO NOTHING",
         )
         .bind(tenant_id.as_i64())
@@ -190,6 +233,8 @@ pub async fn create_invoice(
         .bind(&line.description)
         .bind(line.amount_minor)
         .bind(line.currency.trim().to_uppercase())
+        .bind(line.campaign_id)
+        .bind(line.billing_day)
         .execute(&mut *tx)
         .await
         .context("insert an invoice line")?;
@@ -256,7 +301,7 @@ pub async fn list_invoice_lines(
     let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
     let rows = sqlx::query_as::<_, InvoiceLineRow>(
         "SELECT id, tenant_id, invoice_id, line_kind, reference_id, description, amount_minor, \
-         currency FROM invoice_lines \
+         currency, campaign_id, billing_day FROM invoice_lines \
          WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY line_kind, id",
     )
     .bind(tenant_id.as_i64())

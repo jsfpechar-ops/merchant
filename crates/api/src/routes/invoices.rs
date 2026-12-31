@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use bytes::Bytes;
 use chrono::NaiveDate;
 use sc_analytics::export::{write_csv_header, write_csv_row, CsvPreset, ExportCell};
+use sc_db::repos::billing::{list_ledger_entries_for_period, LedgerRow};
 use sc_db::repos::invoices as invoices_repo;
 use sc_db::repos::invoices::NewInvoiceLine;
 use serde::Deserialize;
@@ -137,7 +138,13 @@ pub async fn generate(
     let (shop_id, sponsor_id, period_start, period_end) = parse_period(&form)?;
     require_shop(&shops, shop_id)?;
 
-    let totals = invoices_repo::ledger_period_totals(
+    if let Some(existing) =
+        find_period_invoice(&state, &ctx, shop_id, sponsor_id, period_start, period_end).await?
+    {
+        return Ok(Redirect::to(&format!("/invoices/{}", existing.id)).into_response());
+    }
+
+    let entries = list_ledger_entries_for_period(
         &state.pool,
         ctx.tenant_id,
         shop_id,
@@ -146,40 +153,8 @@ pub async fn generate(
         period_end,
     )
     .await
-    .map_err(|error| ApiError::internal("sum the billing ledger", error))?;
-    if !totals.has_entries {
-        return Err(ApiError::unprocessable(
-            "that period has no billing ledger entries for this sponsor",
-        ));
-    }
-
-    let ledger = sc_db::repos::billing::list_ledger_entries(&state.pool, ctx.tenant_id, shop_id)
-        .await
-        .map_err(|error| ApiError::internal("list billing ledger entries", error))?;
-
-    let mut lines: Vec<NewInvoiceLine> = Vec::new();
-    for entry in ledger
-        .iter()
-        .filter(|entry| entry.sponsor_id == Some(sponsor_id))
-    {
-        lines.push(NewInvoiceLine {
-            line_kind: if entry.entry_type == "credit" {
-                "credit".to_string()
-            } else {
-                "usage_charge".to_string()
-            },
-            reference_id: entry.reference_id.clone(),
-            description: entry.note.clone(),
-            amount_minor: entry.amount_minor,
-            currency: entry.currency.clone(),
-        });
-    }
-
-    let currency = ledger
-        .iter()
-        .find(|entry| entry.sponsor_id == Some(sponsor_id))
-        .map(|entry| entry.currency.trim().to_string())
-        .unwrap_or_else(|| "CZK".to_string());
+    .map_err(|error| ApiError::internal("list billing ledger entries for a period", error))?;
+    let summary = summarize_period(&entries)?;
 
     let created = invoices_repo::create_invoice(
         &state.pool,
@@ -195,11 +170,11 @@ pub async fn generate(
             ),
             period_start,
             period_end,
-            subtotal_minor: totals.subtotal_minor,
-            credits_minor: totals.credits_minor,
-            total_minor: totals.total_minor(),
-            currency,
-            lines,
+            subtotal_minor: summary.subtotal_minor,
+            credits_minor: summary.credits_minor,
+            total_minor: summary.total_minor,
+            currency: summary.currency.clone(),
+            lines: summary.lines,
         },
     )
     .await
@@ -208,18 +183,12 @@ pub async fn generate(
     let invoice_id = match created {
         Some(id) => id,
         None => {
-            let existing =
-                invoices_repo::list_invoices(&state.pool, ctx.tenant_id, shop_id, Some(sponsor_id))
-                    .await
-                    .map_err(|error| ApiError::internal("list invoices", error))?
-                    .into_iter()
-                    .find(|invoice| {
-                        invoice.period_start == period_start && invoice.period_end == period_end
-                    })
-                    .ok_or_else(|| {
-                        ApiError::internal("invoice", "the period exists but is not readable")
-                    })?;
-            existing.id
+            find_period_invoice(&state, &ctx, shop_id, sponsor_id, period_start, period_end)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::internal("invoice", "the period exists but is not readable")
+                })?
+                .id
         }
     };
 
@@ -233,14 +202,103 @@ pub async fn generate(
             "sponsor_id": sponsor_id,
             "period_start": period_start.to_string(),
             "period_end": period_end.to_string(),
-            "subtotal_minor": totals.subtotal_minor,
-            "credits_minor": totals.credits_minor,
-            "total_minor": totals.total_minor(),
+            "subtotal_minor": summary.subtotal_minor,
+            "credits_minor": summary.credits_minor,
+            "total_minor": summary.total_minor,
         }),
     )
     .await?;
 
     Ok(Redirect::to(&format!("/invoices/{invoice_id}")).into_response())
+}
+
+async fn find_period_invoice(
+    state: &AppState,
+    ctx: &AuthContext,
+    shop_id: i64,
+    sponsor_id: i64,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+) -> ApiResult<Option<invoices_repo::InvoiceRow>> {
+    invoices_repo::get_invoice_for_period(
+        &state.pool,
+        ctx.tenant_id,
+        shop_id,
+        sponsor_id,
+        period_start,
+        period_end,
+    )
+    .await
+    .map_err(|error| ApiError::internal("look up the invoice for a period", error))
+}
+
+/// One sponsor-period's invoice content, summed from exactly the ledger entries it was given.
+#[derive(Debug, Clone)]
+pub struct PeriodSummary {
+    pub currency: String,
+    pub subtotal_minor: i64,
+    pub credits_minor: i64,
+    pub total_minor: i64,
+    pub lines: Vec<NewInvoiceLine>,
+}
+
+/// Sums a period's `charge` and `credit` entries into invoice content.
+///
+/// The total is floored at zero (`AGENTS.md` §4: an invoice never refunds money). Entries that
+/// disagree on currency are refused, because one invoice cannot total two currencies.
+pub fn summarize_period(entries: &[LedgerRow]) -> ApiResult<PeriodSummary> {
+    let first = entries.first().ok_or_else(|| {
+        ApiError::unprocessable("that period has no billing ledger entries for this sponsor")
+    })?;
+    let currency = first.currency.trim().to_uppercase();
+
+    let mut subtotal_minor: i64 = 0;
+    let mut credits_minor: i64 = 0;
+    let mut lines = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.currency.trim().to_uppercase() != currency {
+            return Err(ApiError::unprocessable(
+                "a sponsor's invoice period must be billed in one currency",
+            ));
+        }
+        let line_kind = match entry.entry_type.as_str() {
+            "charge" => {
+                subtotal_minor = subtotal_minor
+                    .checked_add(entry.amount_minor)
+                    .ok_or_else(|| ApiError::internal("sum the period", "amount overflow"))?;
+                "usage_charge"
+            }
+            "credit" => {
+                credits_minor = credits_minor
+                    .checked_add(entry.amount_minor)
+                    .ok_or_else(|| ApiError::internal("sum the period", "amount overflow"))?;
+                "credit"
+            }
+            other => {
+                return Err(ApiError::internal(
+                    "sum the period",
+                    format!("unexpected ledger entry type {other}"),
+                ))
+            }
+        };
+        lines.push(NewInvoiceLine {
+            line_kind: line_kind.to_string(),
+            reference_id: entry.reference_id.clone(),
+            description: entry.note.clone(),
+            amount_minor: entry.amount_minor,
+            currency: currency.clone(),
+            campaign_id: entry.campaign_id,
+            billing_day: entry.billing_day,
+        });
+    }
+
+    Ok(PeriodSummary {
+        currency,
+        subtotal_minor,
+        credits_minor,
+        total_minor: (subtotal_minor - credits_minor).max(0),
+        lines,
+    })
 }
 
 async fn load_invoice(
@@ -386,6 +444,176 @@ pub async fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ledger(
+        entry_type: &str,
+        amount_minor: i64,
+        currency: &str,
+        reference_id: &str,
+        campaign_id: Option<i64>,
+        billing_day: Option<NaiveDate>,
+    ) -> LedgerRow {
+        LedgerRow {
+            id: 1,
+            tenant_id: 1,
+            shop_id: 2,
+            sponsor_id: Some(3),
+            campaign_id,
+            billing_day,
+            entry_type: entry_type.to_string(),
+            amount_minor,
+            currency: currency.to_string(),
+            reference_id: reference_id.to_string(),
+            note: format!("note for {reference_id}"),
+        }
+    }
+
+    fn day(text: &str) -> Option<NaiveDate> {
+        Some(NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("date"))
+    }
+
+    #[test]
+    fn the_period_total_is_charges_minus_credits_summed_from_its_entries() {
+        let summary = summarize_period(&[
+            ledger(
+                "charge",
+                10_000,
+                "CZK",
+                "usage:2-3-c10-2026-12-14",
+                Some(10),
+                day("2026-12-14"),
+            ),
+            ledger(
+                "charge",
+                3_000,
+                "CZK",
+                "usage:2-3-c11-2026-12-14",
+                Some(11),
+                day("2026-12-14"),
+            ),
+            ledger(
+                "credit",
+                2_000,
+                "CZK",
+                "late-ivt:2-3-c10-2026-12-14-v1",
+                Some(10),
+                day("2026-12-14"),
+            ),
+        ])
+        .expect("summary");
+
+        assert_eq!(summary.currency, "CZK");
+        assert_eq!(summary.subtotal_minor, 13_000);
+        assert_eq!(summary.credits_minor, 2_000);
+        assert_eq!(summary.total_minor, 11_000);
+        assert_eq!(summary.lines.len(), 3);
+        let charge_sum: i64 = summary
+            .lines
+            .iter()
+            .filter(|line| line.line_kind == "usage_charge")
+            .map(|line| line.amount_minor)
+            .sum();
+        let credit_sum: i64 = summary
+            .lines
+            .iter()
+            .filter(|line| line.line_kind == "credit")
+            .map(|line| line.amount_minor)
+            .sum();
+        assert_eq!(charge_sum, summary.subtotal_minor);
+        assert_eq!(credit_sum, summary.credits_minor);
+    }
+
+    #[test]
+    fn a_credit_never_makes_the_period_total_negative() {
+        let summary = summarize_period(&[
+            ledger(
+                "charge",
+                100,
+                "CZK",
+                "usage:2-3-c10-2026-12-14",
+                Some(10),
+                day("2026-12-14"),
+            ),
+            ledger(
+                "credit",
+                450,
+                "CZK",
+                "late-ivt:2-3-c10-2026-12-14-v1",
+                Some(10),
+                day("2026-12-14"),
+            ),
+        ])
+        .expect("summary");
+
+        assert_eq!(summary.total_minor, 0);
+        assert_eq!(summary.credits_minor, 450, "the credit is still itemised");
+    }
+
+    #[test]
+    fn legacy_entries_stay_sponsor_level_lines_with_no_campaign_or_day() {
+        let summary = summarize_period(&[ledger(
+            "charge",
+            900,
+            " czk ",
+            "usage:2-3-2026-12-14",
+            None,
+            None,
+        )])
+        .expect("summary");
+
+        assert_eq!(summary.currency, "CZK");
+        let line = &summary.lines[0];
+        assert_eq!(line.line_kind, "usage_charge");
+        assert_eq!(line.campaign_id, None);
+        assert_eq!(line.billing_day, None);
+        assert_eq!(line.currency, "CZK");
+    }
+
+    #[test]
+    fn campaign_lines_keep_their_campaign_and_billing_day() {
+        let summary = summarize_period(&[ledger(
+            "charge",
+            900,
+            "CZK",
+            "usage:2-3-c10-2026-12-14",
+            Some(10),
+            day("2026-12-14"),
+        )])
+        .expect("summary");
+
+        assert_eq!(summary.lines[0].campaign_id, Some(10));
+        assert_eq!(summary.lines[0].billing_day, day("2026-12-14"));
+    }
+
+    #[test]
+    fn a_period_that_mixes_currencies_is_refused() {
+        let refused = summarize_period(&[
+            ledger(
+                "charge",
+                900,
+                "CZK",
+                "usage:2-3-c10-2026-12-14",
+                Some(10),
+                day("2026-12-14"),
+            ),
+            ledger(
+                "charge",
+                300,
+                "EUR",
+                "usage:2-3-c11-2026-12-14",
+                Some(11),
+                day("2026-12-14"),
+            ),
+        ])
+        .expect_err("mixed currencies");
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn an_empty_period_is_unprocessable() {
+        let refused = summarize_period(&[]).expect_err("empty period");
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
 
     fn form(shop: &str, sponsor: &str, start: &str, end: &str) -> InvoiceForm {
         InvoiceForm {
