@@ -12,7 +12,10 @@ use anyhow::Context;
 use chrono::{DateTime, NaiveDate, Utc};
 use clickhouse::Client;
 use sc_analytics::billing_query::{
-    query_late_sivt_delta, query_verified_sponsor_usage, SponsorCampaignDailyUsage,
+    query_late_sivt_delta, query_verified_sponsor_usage, LateSivtDelta, SponsorCampaignDailyUsage,
+};
+use sc_analytics::billing_spend::{
+    days_since_epoch, net_spend_minor, upsert_billing_spend_daily, BillingSpendDailyRow,
 };
 use sc_core::limits::BILLING_DAY_CLOSE_DELAY;
 use sc_core::state_machines::{BillingDayEvent, BillingDayState};
@@ -26,12 +29,15 @@ use sc_db::repos::invoices::record_billing_day_closure;
 use sc_db::repos::traffic_quality::is_sivt_complete_for_day;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::sivt::RULE_VERSION;
 
 pub const DEFAULT_BILLING_INTERVAL_SECS: u64 = 60 * 60;
+
+static LAST_SPEND_VERSION: AtomicU64 = AtomicU64::new(0);
 
 /// How many closed shop-days the late-IVT credit pass re-examines on every tick.
 ///
@@ -228,11 +234,313 @@ pub fn sponsor_day_totals(
     Ok(totals)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FrozenSponsorDay {
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+    billing_day: NaiveDate,
+    gross_minor: i64,
+    currency: String,
+}
+
+fn allocate_pro_rata(total: i64, weights: &[i64]) -> anyhow::Result<Vec<i64>> {
+    if total < 0 || weights.iter().any(|weight| *weight < 0) {
+        anyhow::bail!("pro-rata allocations and weights cannot be negative");
+    }
+    if total == 0 {
+        return Ok(vec![0; weights.len()]);
+    }
+    let weight_total = weights.iter().try_fold(0_i128, |sum, weight| {
+        sum.checked_add(i128::from(*weight))
+            .context("campaign spend weights overflow i128")
+    })?;
+    if weight_total == 0 || i128::from(total) > weight_total {
+        anyhow::bail!("pro-rata total exceeds the available campaign spend weights");
+    }
+
+    let mut allocations = Vec::with_capacity(weights.len());
+    let mut remainders = Vec::with_capacity(weights.len());
+    for (index, weight) in weights.iter().enumerate() {
+        let numerator = i128::from(total) * i128::from(*weight);
+        allocations.push(i64::try_from(numerator / weight_total).context("allocation overflow")?);
+        remainders.push((numerator % weight_total, index));
+    }
+    let allocated = allocations.iter().try_fold(0_i64, |sum, value| {
+        sum.checked_add(*value)
+            .context("allocated spend overflows i64")
+    })?;
+    let remainder = total
+        .checked_sub(allocated)
+        .context("pro-rata remainder underflow")?;
+    remainders.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    for (_, index) in remainders
+        .into_iter()
+        .take(usize::try_from(remainder).context("pro-rata remainder is negative")?)
+    {
+        let allocation = allocations
+            .get_mut(index)
+            .context("pro-rata allocation index is valid")?;
+        *allocation = allocation
+            .checked_add(1)
+            .context("pro-rata allocation overflows i64")?;
+    }
+    Ok(allocations)
+}
+
+/// Postgres freezes sponsor-day totals, so pro-rata rate weights allocate those exact totals to
+/// campaign rows without inventing additional gross or credits.
+fn campaign_spend_rows(
+    frozen: &FrozenSponsorDay,
+    usage: &[SponsorCampaignDailyUsage],
+    targets: &[BillingCloseTarget],
+    credits_minor: i64,
+    version: u64,
+) -> anyhow::Result<Vec<BillingSpendDailyRow>> {
+    if frozen.gross_minor < 0 || credits_minor < 0 {
+        anyhow::bail!("gross spend and credits cannot be negative");
+    }
+
+    let mut campaign_weights: BTreeMap<i64, i64> = BTreeMap::new();
+    for row in usage
+        .iter()
+        .filter(|row| row.sponsor_id == frozen.sponsor_id)
+    {
+        let weight = match targets
+            .iter()
+            .find(|target| target.campaign_id == row.campaign_id)
+        {
+            Some(target) => campaign_spend_minor(
+                &target.pricing_model,
+                row.valid_viewables,
+                row.confirmed_clicks,
+                target.unit_rate_minor,
+            )?,
+            None => 0,
+        };
+        let campaign_weight = campaign_weights.entry(row.campaign_id).or_insert(0);
+        *campaign_weight = campaign_weight
+            .checked_add(weight)
+            .context("campaign spend weight overflows i64")?;
+    }
+
+    let campaign_ids: Vec<i64> = campaign_weights.keys().copied().collect();
+    let weights: Vec<i64> = campaign_weights.values().copied().collect();
+    let gross_values = allocate_pro_rata(frozen.gross_minor, &weights)?;
+    let (credits_values, net_values) = if credits_minor >= frozen.gross_minor {
+        let mut credits = gross_values.clone();
+        let excess = credits_minor
+            .checked_sub(frozen.gross_minor)
+            .context("excess credits underflow")?;
+        if excess > 0 {
+            let first = credits
+                .first_mut()
+                .context("a credited sponsor-day needs a campaign row")?;
+            *first = first
+                .checked_add(excess)
+                .context("campaign credits overflow i64")?;
+        }
+        (credits, vec![0; gross_values.len()])
+    } else {
+        let net = allocate_pro_rata(
+            frozen
+                .gross_minor
+                .checked_sub(credits_minor)
+                .context("net spend underflow")?,
+            &gross_values,
+        )?;
+        let credits = gross_values
+            .iter()
+            .zip(&net)
+            .map(|(gross, net)| {
+                gross
+                    .checked_sub(*net)
+                    .context("campaign credits underflow")
+            })
+            .collect::<anyhow::Result<Vec<i64>>>()?;
+        (credits, net)
+    };
+
+    let tenant_id =
+        u64::try_from(frozen.tenant_id.as_i64()).context("tenant id must not be negative")?;
+    let shop_id = u64::try_from(frozen.shop_id).context("shop id must not be negative")?;
+    let sponsor_id = u64::try_from(frozen.sponsor_id).context("sponsor id must not be negative")?;
+    let billing_day = days_since_epoch(frozen.billing_day)?;
+    let mut rows = Vec::with_capacity(campaign_ids.len());
+    for ((campaign_id, gross_minor), (credits_minor, expected_net)) in campaign_ids
+        .into_iter()
+        .zip(gross_values)
+        .zip(credits_values.into_iter().zip(net_values))
+    {
+        let net_spend_minor = net_spend_minor(gross_minor, credits_minor);
+        if net_spend_minor != expected_net {
+            anyhow::bail!("campaign net spend allocation is inconsistent");
+        }
+        rows.push(BillingSpendDailyRow {
+            tenant_id,
+            shop_id,
+            sponsor_id,
+            campaign_id: u64::try_from(campaign_id).context("campaign id must not be negative")?,
+            billing_day,
+            currency: frozen.currency.clone(),
+            gross_minor,
+            credits_minor,
+            net_spend_minor,
+            version,
+        });
+    }
+    Ok(rows)
+}
+
+async fn late_credits_minor(pool: &PgPool, frozen: &FrozenSponsorDay) -> anyhow::Result<i64> {
+    let reference_pattern = format!(
+        "late-ivt:{}-{}-{}-%",
+        frozen.shop_id,
+        frozen.sponsor_id,
+        frozen.billing_day.format("%Y-%m-%d")
+    );
+    let mut tx = sc_db::begin_tenant_tx(pool, frozen.tenant_id).await?;
+    let credits = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM billing_ledger \
+         WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 \
+           AND entry_type = 'credit' AND reference_id LIKE $4",
+    )
+    .bind(frozen.tenant_id.as_i64())
+    .bind(frozen.shop_id)
+    .bind(frozen.sponsor_id)
+    .bind(reference_pattern)
+    .fetch_one(&mut *tx)
+    .await
+    .context("sum late-IVT ledger credits")?;
+    tx.commit().await.context("commit late-IVT credit read")?;
+    Ok(credits)
+}
+
+fn next_spend_version() -> anyhow::Result<u64> {
+    let now = u64::try_from(Utc::now().timestamp_millis())
+        .context("Unix millisecond spend version must not be negative")?;
+    let mut observed = LAST_SPEND_VERSION.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(observed.saturating_add(1));
+        match LAST_SPEND_VERSION.compare_exchange_weak(
+            observed,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Ok(next),
+            Err(actual) => observed = actual,
+        }
+    }
+}
+
+async fn try_sync_frozen_spend(
+    pool: &PgPool,
+    client: &Client,
+    frozen: &FrozenSponsorDay,
+    usage: &[SponsorCampaignDailyUsage],
+    targets: &[BillingCloseTarget],
+) -> anyhow::Result<usize> {
+    let credits_minor = late_credits_minor(pool, frozen).await?;
+    let version = next_spend_version()?;
+    let rows = campaign_spend_rows(frozen, usage, targets, credits_minor, version)?;
+    upsert_billing_spend_daily(client, &rows).await
+}
+
+fn log_spend_sync_error(frozen: &FrozenSponsorDay, error: anyhow::Error) {
+    tracing::warn!(
+        %error,
+        tenant_id = frozen.tenant_id.as_i64(),
+        shop_id = frozen.shop_id,
+        sponsor_id = frozen.sponsor_id,
+        billing_day = %frozen.billing_day,
+        "could not sync verified billing spend to ClickHouse; the frozen Postgres billing records are unchanged and the next tick will retry"
+    );
+}
+
+async fn sync_frozen_spend(
+    pool: &PgPool,
+    client: &Client,
+    frozen: &FrozenSponsorDay,
+    usage: &[SponsorCampaignDailyUsage],
+    targets: &[BillingCloseTarget],
+) {
+    if let Err(error) = try_sync_frozen_spend(pool, client, frozen, usage, targets).await {
+        log_spend_sync_error(frozen, error);
+    }
+}
+
+fn usage_before_late_findings(
+    current: &[SponsorCampaignDailyUsage],
+    deltas: &[LateSivtDelta],
+    frozen: &FrozenSponsorDay,
+) -> anyhow::Result<Vec<SponsorCampaignDailyUsage>> {
+    let mut usage = current.to_vec();
+    for delta in deltas
+        .iter()
+        .filter(|delta| delta.sponsor_id == frozen.sponsor_id)
+    {
+        if let Some(row) = usage
+            .iter_mut()
+            .find(|row| row.sponsor_id == delta.sponsor_id && row.campaign_id == delta.campaign_id)
+        {
+            row.valid_viewables = row
+                .valid_viewables
+                .checked_add(delta.late_viewables)
+                .context("restored viewables overflow i64")?;
+            row.confirmed_clicks = row
+                .confirmed_clicks
+                .checked_add(delta.late_clicks)
+                .context("restored clicks overflow i64")?;
+        } else {
+            usage.push(SponsorCampaignDailyUsage {
+                tenant_id: delta.tenant_id,
+                shop_id: delta.shop_id,
+                sponsor_id: delta.sponsor_id,
+                campaign_id: delta.campaign_id,
+                billing_day: frozen.billing_day,
+                valid_renders: 0,
+                valid_viewables: delta.late_viewables,
+                confirmed_clicks: delta.late_clicks,
+            });
+        }
+    }
+    Ok(usage)
+}
+
+async fn sync_late_credit_spend(
+    pool: &PgPool,
+    client: &Client,
+    frozen: &FrozenSponsorDay,
+    shop_time_zone: &str,
+    targets: &[BillingCloseTarget],
+    deltas: &[LateSivtDelta],
+) {
+    let result = async {
+        let current = query_verified_sponsor_usage(
+            client,
+            frozen.tenant_id,
+            frozen.shop_id,
+            shop_time_zone,
+            frozen.billing_day,
+        )
+        .await?;
+        let usage = usage_before_late_findings(&current, deltas, frozen)?;
+        try_sync_frozen_spend(pool, client, frozen, &usage, targets).await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        log_spend_sync_error(frozen, error);
+    }
+}
+
 /// Freezes every shop-day whose local midnights (plus the close delay) have passed.
 ///
 /// The targets, the shop time zones and the due state are read in Postgres, which is committed
 /// before any ClickHouse call so no transaction is ever held across network I/O. Exactly one
-/// ClickHouse query runs per due shop-day, however many sponsors it has.
+/// usage read runs per due shop-day, however many sponsors it has; verified spend writes happen
+/// only after the Postgres snapshot commits and are retried on later ticks after a failure.
 pub async fn close_due_days(pool: &PgPool, client: &Client) -> anyhow::Result<BillingTick> {
     close_due_days_at(pool, client, Utc::now()).await
 }
@@ -289,12 +597,21 @@ pub async fn close_due_days_with(
         }
 
         let mut pending: Vec<(i64, String)> = Vec::new();
+        let mut closed: Vec<FrozenSponsorDay> = Vec::new();
         for sponsor_id in sponsor_ids(&shop_targets) {
             let already =
                 get_usage_snapshot(pool, tenant_id, shop.shop_id, sponsor_id, shop.billing_day)
                     .await?;
-            if already.is_some() {
+            if let Some(snapshot) = already {
                 tick.sponsors_already_closed += 1;
+                closed.push(FrozenSponsorDay {
+                    tenant_id,
+                    shop_id: shop.shop_id,
+                    sponsor_id,
+                    billing_day: shop.billing_day,
+                    gross_minor: snapshot.spend_minor,
+                    currency: snapshot.currency,
+                });
                 continue;
             }
 
@@ -314,7 +631,7 @@ pub async fn close_due_days_with(
             };
             pending.push((sponsor_id, currency));
         }
-        if pending.is_empty() {
+        if pending.is_empty() && closed.is_empty() {
             continue;
         }
 
@@ -326,6 +643,10 @@ pub async fn close_due_days_with(
             shop.billing_day,
         )
         .await?;
+
+        for frozen in &closed {
+            sync_frozen_spend(pool, client, frozen, &usage, &shop_targets).await;
+        }
 
         for (sponsor_id, currency) in pending {
             // Skip sponsors with no verified events for this day: `sc_billing_close_targets()`
@@ -381,6 +702,22 @@ pub async fn close_due_days_with(
             } else {
                 tick.sponsors_already_closed += 1;
             }
+
+            let snapshot =
+                get_usage_snapshot(pool, tenant_id, shop.shop_id, sponsor_id, shop.billing_day)
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("the frozen usage snapshot must exist after close")
+                    })?;
+            let frozen_day = FrozenSponsorDay {
+                tenant_id,
+                shop_id: shop.shop_id,
+                sponsor_id,
+                billing_day: shop.billing_day,
+                gross_minor: snapshot.spend_minor,
+                currency: snapshot.currency,
+            };
+            sync_frozen_spend(pool, client, &frozen_day, &usage, &shop_targets).await;
         }
     }
 
@@ -526,6 +863,24 @@ pub async fn issue_late_ivt_credits_at(
                     .credited_minor
                     .checked_add(credit_minor)
                     .context("total late-IVT credit overflows i64 minor units")?;
+
+                let frozen_day = FrozenSponsorDay {
+                    tenant_id,
+                    shop_id: shop.shop_id,
+                    sponsor_id,
+                    billing_day: day,
+                    gross_minor: frozen_spend_minor,
+                    currency,
+                };
+                sync_late_credit_spend(
+                    pool,
+                    client,
+                    &frozen_day,
+                    &shop.time_zone,
+                    &shop_targets,
+                    &deltas,
+                )
+                .await;
             }
         }
     }
@@ -727,6 +1082,83 @@ mod tests {
             "the older day is closed before the newer one"
         );
         assert_eq!(pass.len(), 2);
+    }
+
+    fn frozen(gross_minor: i64) -> FrozenSponsorDay {
+        FrozenSponsorDay {
+            tenant_id: TenantId(1),
+            shop_id: 2,
+            sponsor_id: 3,
+            billing_day: NaiveDate::from_ymd_opt(2026, 12, 14).expect("date"),
+            gross_minor,
+            currency: "CZK".to_string(),
+        }
+    }
+
+    #[test]
+    fn spend_versions_are_strictly_monotonic_within_the_worker() {
+        let first = next_spend_version().expect("first version");
+        let second = next_spend_version().expect("second version");
+        assert!(second > first);
+    }
+
+    #[test]
+    fn late_ivt_credits_reduce_net_spend_and_excess_credits_clamp_to_zero() {
+        let targets = [target(10, 3, "cpc", 500)];
+        let usage = [usage(3, 10, 0, 0, 20)];
+
+        let rows = campaign_spend_rows(&frozen(10_000), &usage, &targets, 2_500, 2)
+            .expect("credited spend rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].gross_minor, 10_000);
+        assert_eq!(rows[0].credits_minor, 2_500);
+        assert_eq!(rows[0].net_spend_minor, 7_500);
+        assert_eq!(rows[0].version, 2);
+
+        let excess = campaign_spend_rows(&frozen(10_000), &usage, &targets, 12_500, 3)
+            .expect("excess credit rows");
+        assert_eq!(excess[0].credits_minor, 12_500);
+        assert_eq!(excess[0].net_spend_minor, 0);
+        assert!(excess[0].version > rows[0].version);
+    }
+
+    #[test]
+    fn campaign_allocations_preserve_the_frozen_and_credited_sponsor_totals() {
+        let targets = [target(10, 3, "cpc", 450), target(11, 3, "cpm", 2_500)];
+        let usage = [usage(3, 10, 0, 0, 2), usage(3, 11, 0, 400, 0)];
+
+        let rows = campaign_spend_rows(&frozen(1_000), &usage, &targets, 250, 4)
+            .expect("allocated spend rows");
+
+        assert_eq!(
+            rows.iter().map(|row| row.gross_minor).sum::<i64>(),
+            1_000,
+            "the budget-capped snapshot remains the gross source of truth"
+        );
+        assert_eq!(rows.iter().map(|row| row.credits_minor).sum::<i64>(), 250);
+        assert_eq!(rows.iter().map(|row| row.net_spend_minor).sum::<i64>(), 750);
+        assert!(rows.iter().all(|row| row.version == 4));
+        assert!(rows
+            .iter()
+            .all(|row| row.net_spend_minor == net_spend_minor(row.gross_minor, row.credits_minor)));
+    }
+
+    #[test]
+    fn late_delta_restores_the_original_campaign_pricing_weights() {
+        let current = [usage(3, 10, 0, 2, 1)];
+        let deltas = [LateSivtDelta {
+            tenant_id: TenantId(1),
+            shop_id: 2,
+            sponsor_id: 3,
+            campaign_id: 10,
+            late_viewables: 3,
+            late_clicks: 2,
+        }];
+
+        let restored = usage_before_late_findings(&current, &deltas, &frozen(1_000))
+            .expect("restore original usage");
+        assert_eq!(restored[0].valid_viewables, 5);
+        assert_eq!(restored[0].confirmed_clicks, 3);
     }
 
     #[test]

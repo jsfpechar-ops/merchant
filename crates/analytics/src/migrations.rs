@@ -35,6 +35,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "0005_agg_hourly_merge_safe",
         sql: include_str!("../migrations/0005_agg_hourly_merge_safe.sql"),
     },
+    Migration {
+        version: 6,
+        name: "0006_billing_spend_daily",
+        sql: include_str!("../migrations/0006_billing_spend_daily.sql"),
+    },
 ];
 
 /// Splits a migration script into individual ClickHouse DDL statements.
@@ -152,7 +157,7 @@ mod tests {
 
     #[test]
     fn attribution_migration_registers_the_replacing_merge_tree_table() {
-        assert_eq!(MIGRATIONS.len(), 5);
+        assert_eq!(MIGRATIONS.len(), 6);
         assert_eq!(MIGRATIONS[2].version, 3);
         assert_eq!(MIGRATIONS[2].name, "0003_attributed_orders_and_agg_ext");
         let stmts = split_statements(MIGRATIONS[2].sql);
@@ -168,12 +173,25 @@ mod tests {
 
     #[test]
     fn ttl_migration_registers_60_day_raw_events_retention() {
-        assert_eq!(MIGRATIONS.len(), 5);
+        assert_eq!(MIGRATIONS.len(), 6);
         assert_eq!(MIGRATIONS[1].version, 2);
         let stmts = split_statements(MIGRATIONS[1].sql);
         assert_eq!(stmts.len(), 1);
         assert!(stmts[0].starts_with("ALTER TABLE events"));
         assert!(stmts[0].contains("INTERVAL 60 DAY DELETE"));
+    }
+
+    #[test]
+    fn billing_spend_migration_registers_the_versioned_campaign_day_table() {
+        assert_eq!(MIGRATIONS.len(), 6);
+        assert_eq!(MIGRATIONS[5].version, 6);
+        assert_eq!(MIGRATIONS[5].name, "0006_billing_spend_daily");
+        let stmts = split_statements(MIGRATIONS[5].sql);
+        assert_eq!(stmts.len(), 1);
+        assert!(stmts[0].starts_with("CREATE TABLE IF NOT EXISTS billing_spend_daily"));
+        assert!(stmts[0].contains("ENGINE = ReplacingMergeTree(version)"));
+        assert!(stmts[0].contains("net_spend_minor Int64"));
+        assert!(stmts[0].contains("ORDER BY (tenant_id, shop_id, campaign_id, billing_day)"));
     }
 
     #[test]

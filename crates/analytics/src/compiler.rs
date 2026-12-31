@@ -195,11 +195,15 @@ pub enum CompilerError {
     UnknownDimension(String),
     #[error("dimension {0} cannot be filtered")]
     UnsupportedFilter(String),
+    #[error("dimension `{dimension}` is incompatible with billing-backed metric `{metric}`")]
+    UnsupportedDimensionForMetric { dimension: String, metric: String },
     #[error("invalid filter value `{value}` for dimension `{dimension}`")]
     InvalidFilterValue { dimension: String, value: String },
     #[error("semantic layer is unavailable: {0}")]
     Registry(String),
 }
+
+pub use CompilerError as CompileError;
 
 fn validate_time_zone(zone: &str) -> Result<(), CompilerError> {
     let ascii_ok = zone
@@ -243,6 +247,230 @@ fn bind_dimension_value(spec: &DimensionSpec, raw: &str) -> Result<SqlParam, Com
         }),
         DimensionValueType::String => Ok(SqlParam::Str(raw.to_string())),
     }
+}
+
+const BILLING_METRICS: [&str; 5] = ["spend_minor", "cpm_minor", "cpc_minor", "cpa_minor", "roas"];
+
+fn is_billing_metric(metric_id: &str) -> bool {
+    BILLING_METRICS.contains(&metric_id)
+}
+
+fn billing_dimension_expr(dimension_id: &str) -> Option<&'static str> {
+    match dimension_id {
+        "day" => Some("billing_day"),
+        "shop_id" => Some("shop_id"),
+        "sponsor_id" => Some("sponsor_id"),
+        "campaign_id" => Some("campaign_id"),
+        _ => None,
+    }
+}
+
+fn push_billing_filter(
+    clauses: &mut Vec<String>,
+    bindings: &mut Vec<SqlParam>,
+    filter: &ReportFilter,
+    spec: &DimensionSpec,
+    expr: &str,
+) -> Result<(), CompilerError> {
+    match filter.op {
+        FilterOp::Eq => {
+            clauses.push(format!("{expr} = ?"));
+            bindings.push(bind_dimension_value(spec, &filter.values[0])?);
+        }
+        FilterOp::In => {
+            let placeholders = vec!["?"; filter.values.len()].join(", ");
+            clauses.push(format!("{expr} IN ({placeholders})"));
+            for value in &filter.values {
+                bindings.push(bind_dimension_value(spec, value)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compile_billing_report(
+    tenant_u64: u64,
+    query: &ReportQuery,
+    billing_metric: &MetricSpec,
+    metrics: &[&MetricSpec],
+    dimensions: &[&DimensionSpec],
+    filter_specs: &[(&ReportFilter, &DimensionSpec)],
+) -> Result<CompiledSql, CompilerError> {
+    for dimension in dimensions {
+        if billing_dimension_expr(&dimension.id).is_none() {
+            return Err(CompilerError::UnsupportedDimensionForMetric {
+                dimension: dimension.id.clone(),
+                metric: billing_metric.id.clone(),
+            });
+        }
+    }
+    for (_, spec) in filter_specs {
+        if billing_dimension_expr(&spec.id).is_none() {
+            return Err(CompilerError::UnsupportedDimensionForMetric {
+                dimension: spec.id.clone(),
+                metric: billing_metric.id.clone(),
+            });
+        }
+    }
+
+    let mut activity_select = vec!["tenant_id".to_string()];
+    let mut activity_group = vec!["tenant_id".to_string()];
+    let mut outer_select = Vec::new();
+    let mut columns = Vec::new();
+    for dimension in dimensions {
+        let expr = dimension_expr(dimension, BackingTable::EventsFinal, &query.time_zone)
+            .ok_or_else(|| CompilerError::UnknownDimension(dimension.id.clone()))?;
+        activity_select.push(format!("{expr} AS {}", dimension.id));
+        activity_group.push(dimension.id.clone());
+        outer_select.push(format!("activity.{} AS {}", dimension.id, dimension.id));
+        columns.push(dimension.id.clone());
+    }
+
+    let mut activity_metric_ids = Vec::new();
+    for metric in metrics
+        .iter()
+        .filter(|metric| !is_billing_metric(&metric.id))
+    {
+        activity_select.push(format!(
+            "{} AS {}",
+            metric_expr(metric, BackingTable::EventsFinal),
+            metric.id
+        ));
+        activity_metric_ids.push(metric.id.clone());
+    }
+    for (id, expr) in [
+        ("viewables", "countIf(events.event_type = 'viewable')"),
+        ("confirmed_clicks", "countIf(events.event_type = 'landing')"),
+        (
+            "verified_orders",
+            "uniqExactIf(events.order_id, events.event_type = 'purchase' AND events.verified = 1)",
+        ),
+        (
+            "verified_revenue_minor",
+            "sumIf(events.revenue_minor, events.event_type = 'purchase' AND events.verified = 1)",
+        ),
+    ] {
+        if !activity_metric_ids.iter().any(|existing| existing == id) {
+            activity_select.push(format!("{expr} AS {id}"));
+            activity_metric_ids.push(id.to_string());
+        }
+    }
+
+    for metric in metrics {
+        if is_billing_metric(&metric.id) {
+            outer_select.push(format!(
+                "{} AS {}",
+                metric_expr(metric, BackingTable::EventsFinal),
+                metric.id
+            ));
+        } else {
+            outer_select.push(format!("activity.{} AS {}", metric.id, metric.id));
+        }
+        columns.push(metric.id.clone());
+    }
+
+    let mut bindings = vec![SqlParam::UInt64(tenant_u64)];
+    let mut activity_clauses = vec![
+        "tenant_id = ?".to_string(),
+        "event_time >= toDateTime64(?, 3, 'UTC')".to_string(),
+        "event_time < toDateTime64(?, 3, 'UTC')".to_string(),
+    ];
+    bindings.push(SqlParam::Str(
+        query.from.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+    ));
+    bindings.push(SqlParam::Str(
+        query.to.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+    ));
+    if query.exclude_ivt {
+        activity_clauses.push("traffic_class NOT IN ('givt', 'sivt')".to_string());
+    }
+    for (filter, spec) in filter_specs {
+        let expr = dimension_expr(spec, BackingTable::EventsFinal, &query.time_zone)
+            .ok_or_else(|| CompilerError::UnsupportedFilter(filter.dimension.clone()))?;
+        push_billing_filter(&mut activity_clauses, &mut bindings, filter, spec, &expr)?;
+    }
+
+    let activity_sql = format!(
+        "SELECT {} FROM events FINAL WHERE {} GROUP BY {}",
+        activity_select.join(", "),
+        activity_clauses.join(" AND "),
+        activity_group.join(", ")
+    );
+
+    let mut spend_select = vec!["tenant_id".to_string()];
+    let mut spend_group = vec!["tenant_id".to_string()];
+    let mut join_conditions = vec!["activity.tenant_id = spend.tenant_id".to_string()];
+    for dimension in dimensions {
+        let expr = billing_dimension_expr(&dimension.id).ok_or_else(|| {
+            CompilerError::UnsupportedDimensionForMetric {
+                dimension: dimension.id.clone(),
+                metric: billing_metric.id.clone(),
+            }
+        })?;
+        spend_select.push(format!("{expr} AS {}", dimension.id));
+        spend_group.push(dimension.id.clone());
+        join_conditions.push(format!(
+            "activity.{} = spend.{}",
+            dimension.id, dimension.id
+        ));
+    }
+    spend_select.push("sum(net_spend_minor) AS net_spend_minor".to_string());
+
+    let mut spend_clauses = vec![
+        "tenant_id = ?".to_string(),
+        with_time_zone(
+            "billing_day BETWEEN toDate(?, {tz}) AND toDate(?, {tz})",
+            &query.time_zone,
+        ),
+    ];
+    bindings.push(SqlParam::UInt64(tenant_u64));
+    bindings.push(SqlParam::Str(query.from.format("%Y-%m-%d").to_string()));
+    bindings.push(SqlParam::Str(query.to.format("%Y-%m-%d").to_string()));
+    for (filter, spec) in filter_specs {
+        let expr = billing_dimension_expr(&spec.id).ok_or_else(|| {
+            CompilerError::UnsupportedDimensionForMetric {
+                dimension: spec.id.clone(),
+                metric: billing_metric.id.clone(),
+            }
+        })?;
+        push_billing_filter(&mut spend_clauses, &mut bindings, filter, spec, expr)?;
+    }
+
+    let spend_sql = format!(
+        "SELECT {} FROM billing_spend_daily FINAL WHERE {} GROUP BY {}",
+        spend_select.join(", "),
+        spend_clauses.join(" AND "),
+        spend_group.join(", ")
+    );
+    let order_by = if dimensions.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ORDER BY {}",
+            dimensions
+                .iter()
+                .map(|dimension| dimension.id.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let limit = query.limit.clamp(1, MAX_LIMIT);
+    let sql = format!(
+        "SELECT {} FROM ({}) AS activity LEFT JOIN ({}) AS spend ON {}{} LIMIT {}",
+        outer_select.join(", "),
+        activity_sql,
+        spend_sql,
+        join_conditions.join(" AND "),
+        order_by,
+        limit
+    );
+
+    Ok(CompiledSql {
+        table: BackingTable::EventsFinal,
+        sql,
+        bindings,
+        columns,
+    })
 }
 
 /// Compiles a structured report spec into parameterized ClickHouse SQL.
@@ -300,6 +528,17 @@ pub fn compile_report(
             return Err(CompilerError::UnsupportedFilter(filter.dimension.clone()));
         }
         filter_specs.push((filter, spec));
+    }
+
+    if let Some(billing_metric) = metrics.iter().find(|metric| is_billing_metric(&metric.id)) {
+        return compile_billing_report(
+            tenant_u64,
+            query,
+            billing_metric,
+            &metrics,
+            &dimensions,
+            &filter_specs,
+        );
     }
 
     let reusable = query.exclude_ivt
@@ -614,6 +853,110 @@ mod tests {
         let compiled = compile_report(tenant(), &query).expect("compile");
         assert_eq!(compiled.table, BackingTable::EventsFinal);
         assert!(!compiled.sql.contains("ivt = 0"));
+    }
+
+    #[test]
+    fn spend_and_roas_use_two_tenant_scoped_preaggregated_subqueries() {
+        let mut query = base();
+        query.metrics = [
+            "revenue_minor",
+            "spend_minor",
+            "roas",
+            "cpm_minor",
+            "cpc_minor",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        query.dimensions = vec!["campaign_id".to_string()];
+
+        let compiled = compile_report(tenant(), &query).expect("compile billing report");
+
+        assert_eq!(compiled.table, BackingTable::EventsFinal);
+        assert!(compiled
+            .sql
+            .contains("FROM events FINAL WHERE tenant_id = ?"));
+        assert!(compiled
+            .sql
+            .contains("FROM billing_spend_daily FINAL WHERE tenant_id = ?"));
+        assert!(compiled
+            .sql
+            .contains("sum(net_spend_minor) AS net_spend_minor"));
+        assert!(compiled
+            .sql
+            .contains("activity.campaign_id = spend.campaign_id"));
+        assert!(compiled
+            .sql
+            .contains("if(spend.net_spend_minor <= 0, 0.0, toFloat64(verified_revenue_minor) / toFloat64(spend.net_spend_minor))"));
+        assert_eq!(compiled.sql.matches("tenant_id = ?").count(), 2);
+        assert_eq!(
+            compiled
+                .bindings
+                .iter()
+                .filter(|param| **param == SqlParam::UInt64(1))
+                .count(),
+            2
+        );
+        assert_eq!(compiled.bindings.len(), 6);
+    }
+
+    #[test]
+    fn billing_metrics_reject_dimensions_that_would_duplicate_spend() {
+        let mut query = base();
+        query.metrics = vec!["spend_minor".to_string()];
+        query.dimensions = vec!["creative_id".to_string()];
+
+        assert_eq!(
+            compile_report(tenant(), &query),
+            Err(CompileError::UnsupportedDimensionForMetric {
+                dimension: "creative_id".to_string(),
+                metric: "spend_minor".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn billing_metrics_reject_incompatible_filters() {
+        let mut query = base();
+        query.metrics = vec!["roas".to_string()];
+        query.dimensions = vec!["campaign_id".to_string()];
+        query.filters = vec![ReportFilter {
+            dimension: "creative_id".to_string(),
+            op: FilterOp::Eq,
+            values: vec!["40".to_string()],
+        }];
+
+        assert_eq!(
+            compile_report(tenant(), &query),
+            Err(CompileError::UnsupportedDimensionForMetric {
+                dimension: "creative_id".to_string(),
+                metric: "roas".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn compatible_filters_are_bound_in_activity_and_spend_subqueries() {
+        let mut query = base();
+        query.metrics = vec!["spend_minor".to_string()];
+        query.dimensions = vec!["campaign_id".to_string()];
+        query.filters = vec![
+            ReportFilter {
+                dimension: "shop_id".to_string(),
+                op: FilterOp::Eq,
+                values: vec!["42".to_string()],
+            },
+            ReportFilter {
+                dimension: "sponsor_id".to_string(),
+                op: FilterOp::In,
+                values: vec!["7".to_string(), "8".to_string()],
+            },
+        ];
+
+        let compiled = compile_report(tenant(), &query).expect("compile filtered spend");
+        assert_eq!(compiled.sql.matches("shop_id = ?").count(), 2);
+        assert_eq!(compiled.sql.matches("sponsor_id IN (?, ?)").count(), 2);
+        assert_eq!(compiled.bindings.len(), 12);
     }
 
     #[test]
