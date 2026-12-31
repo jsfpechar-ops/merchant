@@ -14,6 +14,12 @@ NATS_URL=nats://127.0.0.1:4222 COLLECTOR_ADDR=127.0.0.1:8081 SPOOL_DIR=./data/sp
   cargo run -p sc-collector
 ```
 
+The same role runs through the single `merchant` binary, with an identical startup path:
+
+```sh
+cargo run -p merchant -- serve --role collector
+```
+
 ## How to test
 
 ```sh

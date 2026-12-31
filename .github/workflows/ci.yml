@@ -113,7 +113,7 @@ jobs:
         run: docker compose -f deploy/dev/docker-compose.yml up -d --wait postgres clickhouse nats
 
       - name: Build pipeline binaries
-        run: cargo build -p sc-db -p sc-analytics -p sc-collector -p sc-event-sink -p collector-load -p sc-api -p sc-workers
+        run: cargo build -p sc-db -p sc-analytics -p sc-collector -p sc-event-sink -p collector-load -p sc-api -p sc-workers -p merchant
 
       - name: Provision Postgres roles (P0-01 production shape)
         run: |
@@ -136,9 +136,9 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf "$SPOOL_DIR" "$ARCHIVE_DIR"
-          ./target/debug/sc-collector > /tmp/collector.log 2>&1 &
+          ./target/debug/merchant serve --role collector > /tmp/collector.log 2>&1 &
           COLLECTOR_PID=$!
-          ./target/debug/sc-event-sink > /tmp/sink.log 2>&1 &
+          ./target/debug/merchant serve --role event-sink > /tmp/sink.log 2>&1 &
           SINK_PID=$!
           trap 'kill $COLLECTOR_PID $SINK_PID 2>/dev/null || true' EXIT
 
@@ -212,6 +212,11 @@ jobs:
             exit 1
           fi
           grep -q "DEV_AUTH_BYPASS" /tmp/dev-bypass.log
+          if APP_ENV=production DEV_AUTH_BYPASS=true ./target/debug/merchant serve --role api > /tmp/merchant-dev-bypass.log 2>&1; then
+            echo "merchant serve --role api must refuse to start with DEV_AUTH_BYPASS=true in production"
+            exit 1
+          fi
+          grep -q "DEV_AUTH_BYPASS" /tmp/merchant-dev-bypass.log
 
       - name: Smoke test sc-api and sc-workers startup
         run: |
@@ -222,9 +227,9 @@ jobs:
           export CDN_DIR=/tmp/sc-ci-cdn
           export API_ADDR=127.0.0.1:8082
           rm -rf "$MEDIA_DIR" "$CDN_DIR"
-          ./target/debug/sc-api > /tmp/api.log 2>&1 &
+          ./target/debug/merchant serve --role api > /tmp/api.log 2>&1 &
           API_PID=$!
-          ./target/debug/sc-workers > /tmp/workers.log 2>&1 &
+          ./target/debug/merchant serve --role workers > /tmp/workers.log 2>&1 &
           WORKERS_PID=$!
           trap 'kill $API_PID $WORKERS_PID 2>/dev/null || true' EXIT
 

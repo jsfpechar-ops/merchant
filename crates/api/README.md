@@ -59,6 +59,12 @@ API_ADDR=127.0.0.1:8080 \
 cargo run -p sc-api
 ```
 
+The same role runs through the single `merchant` binary, with an identical startup path:
+
+```sh
+cargo run -p merchant -- serve --role api
+```
+
 ## How to test
 
 ```sh

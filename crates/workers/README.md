@@ -63,6 +63,14 @@ CDN_DIR=./data/cdn \
 cargo run -p sc-workers
 ```
 
+The same daemon runs through the single `merchant` binary, with an identical startup path:
+
+```sh
+cargo run -p merchant -- serve --role workers
+```
+
+`replay-ivt` is not exposed by `merchant`; run it through `sc-workers replay-ivt --days <N>`.
+
 ## How to test
 
 ```sh

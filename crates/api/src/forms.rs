@@ -179,35 +179,6 @@ pub struct MagicLinkQuery {
     pub sent: Option<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flags_accept_the_shapes_an_html_form_sends() {
-        assert!(parse_flag(Some("true")));
-        assert!(parse_flag(Some(" on ")));
-        assert!(parse_flag(Some("1")));
-        assert!(!parse_flag(Some("false")));
-        assert!(!parse_flag(None));
-    }
-
-    #[test]
-    fn optional_numbers_treat_blank_as_absent() {
-        assert_eq!(parse_optional_u64(Some(""), "goal"), Ok(None));
-        assert_eq!(parse_optional_u64(Some(" 25 "), "goal"), Ok(Some(25)));
-        assert!(parse_optional_u64(Some("abc"), "goal").is_err());
-    }
-
-    #[test]
-    fn currency_is_normalized_and_bounded() {
-        assert_eq!(parse_currency(Some("czk")), Ok("CZK".to_string()));
-        assert_eq!(parse_currency(None), Ok("CZK".to_string()));
-        assert!(parse_currency(Some("cz")).is_err());
-        assert!(parse_currency(Some("EURO")).is_err());
-    }
-}
-
 /// A custom report request from the builder or the Reporting API. No field is ever treated as SQL.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RunReportBody {
@@ -287,4 +258,33 @@ pub struct CreateShareLinkForm {
     pub to: Option<String>,
     #[serde(default)]
     pub expires_in_days: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_accept_the_shapes_an_html_form_sends() {
+        assert!(parse_flag(Some("true")));
+        assert!(parse_flag(Some(" on ")));
+        assert!(parse_flag(Some("1")));
+        assert!(!parse_flag(Some("false")));
+        assert!(!parse_flag(None));
+    }
+
+    #[test]
+    fn optional_numbers_treat_blank_as_absent() {
+        assert_eq!(parse_optional_u64(Some(""), "goal"), Ok(None));
+        assert_eq!(parse_optional_u64(Some(" 25 "), "goal"), Ok(Some(25)));
+        assert!(parse_optional_u64(Some("abc"), "goal").is_err());
+    }
+
+    #[test]
+    fn currency_is_normalized_and_bounded() {
+        assert_eq!(parse_currency(Some("czk")), Ok("CZK".to_string()));
+        assert_eq!(parse_currency(None), Ok("CZK".to_string()));
+        assert!(parse_currency(Some("cz")).is_err());
+        assert!(parse_currency(Some("EURO")).is_err());
+    }
 }
