@@ -71,6 +71,7 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     needs: rust
+    timeout-minutes: 25
     env:
       DATABASE_URL: postgres://merchant:merchant@127.0.0.1:5432/merchant
       MIGRATION_DATABASE_URL: postgres://sc_owner:sc_owner_ci@127.0.0.1:5432/merchant
@@ -271,6 +272,10 @@ jobs:
 
           cleanup() {
             local status=$?
+            if [ "$status" -ne 0 ] && [ -f "$COMBINED_LOG" ]; then
+              echo "=== tail $COMBINED_LOG ==="
+              tail -n 100 "$COMBINED_LOG" || true
+            fi
             if [ -n "$COMBINED_PID" ]; then
               kill "$COMBINED_PID" 2>/dev/null || true
               wait "$COMBINED_PID" 2>/dev/null || true
@@ -376,7 +381,7 @@ jobs:
 
           docker compose -f deploy/dev/docker-compose.yml stop nats
           NATS_DOWN=1
-          ./target/debug/collector-load \
+          timeout 30 ./target/debug/collector-load \
             --url http://127.0.0.1:8081/v1/e \
             --events 100 \
             --batch-size 10 \
@@ -389,7 +394,7 @@ jobs:
           NATS_DOWN=0
           require_within 30 clickhouse_reached $((BEFORE_COUNT + 100))
 
-          ./target/debug/collector-load \
+          timeout 30 ./target/debug/collector-load \
             --url http://127.0.0.1:8081/v1/e \
             --events 200 \
             --batch-size 20 \
