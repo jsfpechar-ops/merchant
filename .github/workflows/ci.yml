@@ -126,6 +126,9 @@ jobs:
 
       - name: Run Postgres and ClickHouse migrations
         run: |
+          set -euo pipefail
+          ./target/debug/merchant migrate pg
+          ./target/debug/merchant migrate ch
           ./target/debug/sc-migrate-pg
           ./target/debug/sc-migrate-ch
 
@@ -217,6 +220,11 @@ jobs:
             exit 1
           fi
           grep -q "DEV_AUTH_BYPASS" /tmp/merchant-dev-bypass.log
+          if APP_ENV=production DEV_AUTH_BYPASS=true ./target/debug/merchant serve > /tmp/merchant-combined-dev-bypass.log 2>&1; then
+            echo "merchant serve must refuse to start with DEV_AUTH_BYPASS=true in production"
+            exit 1
+          fi
+          grep -q "DEV_AUTH_BYPASS" /tmp/merchant-combined-dev-bypass.log
 
       - name: Smoke test sc-api and sc-workers startup
         run: |
@@ -242,6 +250,167 @@ jobs:
           curl -fsS http://127.0.0.1:8082/healthz
           curl -fsS http://127.0.0.1:8082/readyz
           grep -q "sc-workers running" /tmp/workers.log
+
+      - name: Test combined merchant serve mode (probes, NATS spool recovery, SIGTERM, restart)
+        env:
+          APP_ENV: dev
+          DEV_AUTH_BYPASS: "false"
+          API_ADDR: 127.0.0.1:8082
+          COLLECTOR_ADDR: 127.0.0.1:8081
+          SINK_HEALTH_ADDR: 127.0.0.1:8083
+          SPOOL_DIR: /tmp/sc-ci-combined-spool
+          ARCHIVE_DIR: /tmp/sc-ci-combined-archive
+          MEDIA_DIR: /tmp/sc-ci-combined-media
+          CDN_DIR: /tmp/sc-ci-combined-cdn
+        run: |
+          set -euo pipefail
+          COMBINED_PID=""
+          COMBINED_LOG=/tmp/combined.log
+          NATS_DOWN=0
+          rm -rf "$SPOOL_DIR" "$ARCHIVE_DIR" "$MEDIA_DIR" "$CDN_DIR"
+
+          cleanup() {
+            local status=$?
+            if [ -n "$COMBINED_PID" ]; then
+              kill "$COMBINED_PID" 2>/dev/null || true
+              wait "$COMBINED_PID" 2>/dev/null || true
+            fi
+            if [ "$NATS_DOWN" = "1" ]; then
+              docker compose -f deploy/dev/docker-compose.yml up -d --wait nats || true
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          poll_until() {
+            local timeout=$1
+            shift
+            local _
+            for _ in $(seq 1 "$timeout"); do
+              if "$@"; then
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+
+          require_within() {
+            local timeout=$1
+            shift
+            if ! poll_until "$timeout" "$@"; then
+              echo "timed out after ${timeout}s: $*"
+              tail -n 200 "$COMBINED_LOG" || true
+              exit 1
+            fi
+          }
+
+          port_is_free() {
+            ! (echo > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
+          }
+
+          start_combined() {
+            ./target/debug/merchant serve > "$COMBINED_LOG" 2>&1 &
+            COMBINED_PID=$!
+          }
+
+          wait_for_combined_health() {
+            local url
+            for url in http://127.0.0.1:8082/healthz http://127.0.0.1:8081/healthz http://127.0.0.1:8083/healthz; do
+              require_within 60 curl -fsS -o /dev/null "$url"
+            done
+          }
+
+          check_collector_spooling() {
+            local body
+            body=$(curl -fsS http://127.0.0.1:8081/readyz) || return 1
+            [[ "$body" == *'"status":"spooling"'* && "$body" == *'"nats_connected":false'* ]]
+          }
+
+          check_sink_unavailable() {
+            local status
+            status=$(curl -s -o /tmp/sink-readyz.json -w '%{http_code}' http://127.0.0.1:8083/readyz) || return 1
+            [ "$status" = "503" ] && grep -Fq '{"status":"unavailable"}' /tmp/sink-readyz.json
+          }
+
+          clickhouse_distinct_events() {
+            curl -fsS -u "${CLICKHOUSE_USER}:${CLICKHOUSE_PASSWORD}" \
+              "${CLICKHOUSE_URL}/?database=${CLICKHOUSE_DATABASE}" \
+              --data-binary "SELECT uniqExact(event_id) FROM events" | tr -d '[:space:]'
+          }
+
+          clickhouse_reached() {
+            local expected=$1
+            local count
+            count=$(clickhouse_distinct_events) || return 1
+            echo "distinct events in ClickHouse = ${count} (expected >= ${expected})"
+            [ "$count" -ge "$expected" ]
+          }
+
+          stop_combined_and_expect_clean_exit() {
+            kill -TERM "$COMBINED_PID"
+            local status=0
+            wait "$COMBINED_PID" || status=$?
+            COMBINED_PID=""
+            if [ "$status" -ne 0 ]; then
+              echo "merchant serve exited with ${status} on SIGTERM"
+              tail -n 200 "$COMBINED_LOG" || true
+              exit 1
+            fi
+          }
+
+          for port in 8081 8082 8083; do
+            require_within 30 port_is_free "$port"
+          done
+
+          start_combined
+          wait_for_combined_health
+          curl -fsS http://127.0.0.1:8082/readyz
+          curl -fsS http://127.0.0.1:8081/readyz
+          curl -fsS http://127.0.0.1:8083/healthz | grep -Fq '{"status":"ok"}'
+          curl -fsS http://127.0.0.1:8083/readyz | grep -Fq '{"status":"ready"}'
+          grep -q "sc-workers running" "$COMBINED_LOG"
+
+          BEFORE_COUNT=$(clickhouse_distinct_events)
+          echo "distinct events before the NATS outage = ${BEFORE_COUNT}"
+
+          docker compose -f deploy/dev/docker-compose.yml stop nats
+          NATS_DOWN=1
+          ./target/debug/collector-load \
+            --url http://127.0.0.1:8081/v1/e \
+            --events 100 \
+            --batch-size 10 \
+            --concurrency 4 \
+            --duplicate-rate 0.0
+          require_within 30 check_collector_spooling
+          require_within 30 check_sink_unavailable
+
+          docker compose -f deploy/dev/docker-compose.yml up -d --wait nats
+          NATS_DOWN=0
+          require_within 30 clickhouse_reached $((BEFORE_COUNT + 100))
+
+          ./target/debug/collector-load \
+            --url http://127.0.0.1:8081/v1/e \
+            --events 200 \
+            --batch-size 20 \
+            --concurrency 4 \
+            --duplicate-rate 0.0
+          stop_combined_and_expect_clean_exit
+
+          for port in 8081 8082 8083; do
+            require_within 30 port_is_free "$port"
+          done
+          start_combined
+          wait_for_combined_health
+          for url in http://127.0.0.1:8082/readyz http://127.0.0.1:8081/readyz http://127.0.0.1:8083/readyz; do
+            require_within 30 curl -fsS -o /dev/null "$url"
+          done
+          require_within 30 clickhouse_reached $((BEFORE_COUNT + 300))
+
+          PARQUET_COUNT=$(find "$ARCHIVE_DIR" -name '*.parquet' | wc -l)
+          echo "Parquet archive files written = ${PARQUET_COUNT}"
+          test "${PARQUET_COUNT}" -ge 1
+          stop_combined_and_expect_clean_exit
 
       - name: Tear down compose stack
         if: always()
