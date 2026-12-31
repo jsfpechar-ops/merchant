@@ -8,7 +8,9 @@ use sc_core::limits::{CATALOG_BURST_DEBOUNCE, PUBLISH_DEBOUNCE};
 use sc_core::setup::VersionCheckPayload;
 use sc_core::state_machines::{CampaignEvent, CreativeEvent};
 use sc_core::TenantId;
-use sc_db::repos::{campaigns, creatives, line_items, placements, publishes, shops};
+use sc_db::repos::{
+    billing, campaigns, creatives, line_items, placements, publishes, shops, sponsors,
+};
 use sc_workers::outbox::{dispatch_outbox_once, ensure_worker_stream, handle_publish_message};
 use sc_workers::publisher::{
     compile_and_publish, CdnTarget, LocalFileCdnTarget, PublishOutcome, SETUP_SCHEMA,
@@ -719,4 +721,194 @@ async fn a_coalesced_batch_never_needs_a_second_pooled_connection() {
         publishes_before + 1,
         "the batch became exactly one publish request"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres, ClickHouse and NATS with DATABASE_URL/CLICKHOUSE_*/NATS_URL set"]
+async fn a_linked_paid_campaign_publishes_its_sponsor_and_bills_at_its_rate() {
+    let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let pool = sc_db::connect(&database_url, 4).await.expect("connect");
+    sc_db::run_migrations(&pool).await.expect("migrations");
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tenant_id: i64 =
+        sqlx::query_scalar("INSERT INTO orgs (name, slug) VALUES ($1, $1) RETURNING id")
+            .bind(format!("sponsor-publish-{suffix}"))
+            .fetch_one(&pool)
+            .await
+            .expect("insert org");
+    let tenant = TenantId(tenant_id);
+
+    let shop_id = shops::create_shop(
+        &pool,
+        tenant,
+        &shops::NewShop {
+            platform: "shoptet".to_string(),
+            external_id: format!("sponsor-{suffix}"),
+            time_zone: "Europe/Prague".to_string(),
+            currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("create shop");
+
+    let placement_id = placements::create_placement(
+        &pool,
+        tenant,
+        &placements::NewPlacement {
+            shop_id,
+            format: "hero_carousel".to_string(),
+            page_types: serde_json::json!(["home"]),
+            anchor: serde_json::json!({ "preset": "shoptet.step.home.top" }),
+            rules: serde_json::json!({}),
+        },
+    )
+    .await
+    .expect("create placement");
+
+    let house_campaign = campaigns::create_campaign(
+        &pool,
+        tenant,
+        &campaigns::NewCampaign {
+            shop_id,
+            sponsor_id: None,
+            name: "House fallback".to_string(),
+            kind: "house".to_string(),
+            pricing_model: "flat".to_string(),
+            budget_minor: 0,
+            unit_rate_minor: 0,
+            currency: "CZK".to_string(),
+            overall_goal: None,
+            daily_goal: None,
+            paced: false,
+        },
+    )
+    .await
+    .expect("create house campaign");
+
+    let paid = campaigns::create_campaign_with_new_sponsor(
+        &pool,
+        tenant,
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Acme".to_string(),
+            advertiser_name: "Acme".to_string(),
+            payer_name: "Acme Media".to_string(),
+        },
+        &campaigns::NewCampaign {
+            shop_id,
+            sponsor_id: None,
+            name: "Paid spring".to_string(),
+            kind: "sponsor".to_string(),
+            pricing_model: "cpm".to_string(),
+            budget_minor: 100_000,
+            unit_rate_minor: 15_000,
+            currency: "CZK".to_string(),
+            overall_goal: None,
+            daily_goal: None,
+            paced: false,
+        },
+    )
+    .await
+    .expect("create linked paid campaign");
+
+    for campaign_id in [house_campaign, paid.campaign_id] {
+        for event in [CampaignEvent::Submit, CampaignEvent::ChecksPassedNow] {
+            campaigns::transition_campaign_state(&pool, tenant, campaign_id, event, "test")
+                .await
+                .expect("campaign transition");
+        }
+
+        let line_item_id = line_items::create_line_item(
+            &pool,
+            tenant,
+            &line_items::NewLineItem {
+                campaign_id,
+                placement_id,
+                tier: 2,
+                weight: 100,
+                targeting: serde_json::json!({}),
+                frequency_cap: None,
+                uses_visitor_data: false,
+            },
+        )
+        .await
+        .expect("create line item");
+
+        let creative_id = creatives::create_creative(
+            &pool,
+            tenant,
+            &creatives::NewCreative {
+                line_item_id,
+                kind: "banner_image".to_string(),
+                content_hash: uuid::Uuid::new_v4().simple().to_string(),
+                asset_urls: serde_json::json!({
+                    "desktop": format!("/media/{suffix}"),
+                    "mobile": format!("/media/{suffix}"),
+                }),
+                href: Some("https://example.cz/kategorie/psi/".to_string()),
+                alt_text: "Jarní banner".to_string(),
+            },
+        )
+        .await
+        .expect("create creative");
+        for event in [
+            CreativeEvent::StartProcessing,
+            CreativeEvent::ChecksPassed,
+            CreativeEvent::Approve,
+        ] {
+            creatives::transition_creative_state(&pool, tenant, creative_id, event, "test")
+                .await
+                .expect("creative transition");
+        }
+    }
+
+    let (publish_id, _) = publishes::request_publish(
+        &pool,
+        tenant,
+        shop_id,
+        &serde_json::json!({ "schema": 3, "reason": "sponsor test" }),
+        "test",
+    )
+    .await
+    .expect("request publish");
+
+    let cdn =
+        LocalFileCdnTarget::new(std::env::temp_dir().join(format!("sc-cdn-sponsor-{suffix}")));
+    let outcome = compile_and_publish(&pool, &cdn, tenant, publish_id)
+        .await
+        .expect("compile and publish");
+    assert_eq!(outcome, PublishOutcome::Live);
+
+    let setup: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(cdn.setup_path(shop_id)).expect("read compiled setup"),
+    )
+    .expect("parse compiled setup");
+    let candidates = setup["placements"][0]["candidates"]
+        .as_array()
+        .expect("placement candidates");
+    let paid_candidate = candidates
+        .iter()
+        .find(|candidate| candidate["campaign_id"] == serde_json::json!(paid.campaign_id))
+        .expect("the linked paid campaign is a candidate");
+    assert_eq!(
+        paid_candidate["sponsor"],
+        serde_json::json!({ "advertiser": "Acme", "paid_by": "Acme Media" }),
+        "the compiled disclosure comes from the persisted sponsor row"
+    );
+    assert_eq!(
+        paid_candidate["sponsor_id"],
+        serde_json::json!(paid.sponsor.id)
+    );
+
+    let targets = billing::load_billing_close_targets(&pool)
+        .await
+        .expect("load billing close targets");
+    let target = targets
+        .iter()
+        .find(|target| target.campaign_id == paid.campaign_id)
+        .expect("the live paid campaign is a billing target");
+    assert_eq!(target.sponsor_id, paid.sponsor.id);
+    assert_eq!(target.pricing_model, "cpm");
+    assert_eq!(target.unit_rate_minor, 15_000);
 }

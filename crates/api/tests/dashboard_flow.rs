@@ -11,7 +11,9 @@ use sc_api::config::AppConfig;
 use sc_api::{build_router, AppState};
 use sc_core::state_machines::{CampaignEvent, CreativeEvent};
 use sc_core::TenantId;
-use sc_db::repos::{campaigns, creatives, line_items, placements, publishes, shops};
+use sc_db::repos::{
+    audit, billing, campaigns, creatives, line_items, placements, publishes, shops, sponsors,
+};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
@@ -874,4 +876,478 @@ async fn embed_page_renders_real_snippets_and_rejects_a_cross_tenant_shop() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(!body.contains("banner-long"));
     assert!(!body.contains(&format!("https://cdn.example.cz/s/{shop_id}.json")));
+}
+
+async fn seed_member(pool: &PgPool, tenant_id: i64, role: &str, sponsor_id: Option<i64>) -> String {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let user_id: i64 = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+        .bind(format!("{role}-{suffix}@example.com"))
+        .fetch_one(pool)
+        .await
+        .expect("seed member user");
+    let mut tx = sc_db::begin_tenant_tx(pool, TenantId(tenant_id))
+        .await
+        .expect("tenant tx");
+    sqlx::query(
+        "INSERT INTO memberships (tenant_id, user_id, role, sponsor_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .bind(role)
+    .bind(sponsor_id)
+    .execute(&mut *tx)
+    .await
+    .expect("seed membership");
+    tx.commit().await.expect("commit membership");
+    session_cookie(pool, tenant_id, user_id, &format!("token-{role}-{suffix}")).await
+}
+
+async fn create_shop_for(pool: &PgPool, tenant: i64, label: &str) -> i64 {
+    shops::create_shop(
+        pool,
+        TenantId(tenant),
+        &shops::NewShop {
+            platform: "shoptet".to_string(),
+            external_id: format!("{label}-{}", uuid::Uuid::new_v4().simple()),
+            time_zone: "Europe/Prague".to_string(),
+            currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("create shop")
+}
+
+fn paid_campaign(shop_id: i64, name: &str, unit_rate_minor: i64) -> campaigns::NewCampaign {
+    campaigns::NewCampaign {
+        shop_id,
+        sponsor_id: None,
+        name: name.to_string(),
+        kind: "sponsor".to_string(),
+        pricing_model: "cpm".to_string(),
+        budget_minor: 100_000,
+        unit_rate_minor,
+        currency: "CZK".to_string(),
+        overall_goal: None,
+        daily_goal: None,
+        paced: false,
+    }
+}
+
+async fn post_campaign(h: &Harness, cookie: &str, form: &str) -> (StatusCode, String) {
+    let (status, _, body) = call(&h.app, Method::POST, "/campaigns", cookie, Some(form)).await;
+    (status, body)
+}
+
+async fn campaign_and_sponsor_counts(pool: &PgPool, tenant: i64) -> (usize, usize) {
+    let campaign_count = campaigns::list_campaigns(pool, TenantId(tenant))
+        .await
+        .expect("list campaigns")
+        .len();
+    let sponsor_count = sponsors::list_sponsors(pool, TenantId(tenant))
+        .await
+        .expect("list sponsors")
+        .len();
+    (campaign_count, sponsor_count)
+}
+
+async fn latest_audit_detail(pool: &PgPool, tenant: i64, action: &str) -> serde_json::Value {
+    audit::list_audit_events(pool, TenantId(tenant), 50)
+        .await
+        .expect("list audit")
+        .into_iter()
+        .find(|row| row.action == action)
+        .map(|row| row.detail)
+        .expect("audit row for action")
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn sponsor_campaign_creates_its_sponsor_and_links_them() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "new-sponsor").await;
+
+    let (status, body) = post_campaign(
+        &h,
+        &h.cookie_a,
+        &format!(
+            "name=Spring&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&unit_rate_minor=15000\
+             &currency=CZK&sponsor_id=&advertiser_name=%20Acme%20&payer_name=Acme%20Media"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+
+    let sponsor_rows = sponsors::list_sponsors(&h.pool, TenantId(h.tenant_a))
+        .await
+        .expect("list sponsors");
+    assert_eq!(sponsor_rows.len(), 1, "exactly one sponsor is created");
+    let sponsor = &sponsor_rows[0];
+    assert_eq!(sponsor.name, "Acme");
+    assert_eq!(sponsor.advertiser_name, "Acme");
+    assert_eq!(sponsor.payer_name, "Acme Media");
+
+    let campaign = campaigns::list_campaigns(&h.pool, TenantId(h.tenant_a))
+        .await
+        .expect("list campaigns")
+        .into_iter()
+        .next()
+        .expect("campaign created");
+    assert_eq!(campaign.sponsor_id, Some(sponsor.id));
+
+    let detail = latest_audit_detail(&h.pool, h.tenant_a, "campaign.created").await;
+    assert_eq!(detail["sponsor_id"], serde_json::json!(sponsor.id));
+    assert_eq!(detail["advertiser_name"], "Acme");
+    assert_eq!(detail["payer_name"], "Acme Media");
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn selected_sponsor_keeps_its_saved_disclosure() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "saved-sponsor").await;
+    let sponsor_id = sponsors::create_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Saved".to_string(),
+            advertiser_name: "Saved Adv".to_string(),
+            payer_name: "Saved Payer".to_string(),
+        },
+    )
+    .await
+    .expect("create sponsor");
+
+    let (status, body) = post_campaign(
+        &h,
+        &h.cookie_a,
+        &format!(
+            "name=Reuse&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&unit_rate_minor=15000\
+             &currency=CZK&sponsor_id={sponsor_id}&advertiser_name=Other&payer_name=Other%20Payer"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+
+    let stored = sponsors::get_sponsor(&h.pool, TenantId(h.tenant_a), sponsor_id)
+        .await
+        .expect("get sponsor")
+        .expect("sponsor still exists");
+    assert_eq!(stored.advertiser_name, "Saved Adv");
+    assert_eq!(stored.payer_name, "Saved Payer");
+    assert_eq!(
+        campaign_and_sponsor_counts(&h.pool, h.tenant_a).await,
+        (1, 1)
+    );
+
+    let campaign = campaigns::list_campaigns(&h.pool, TenantId(h.tenant_a))
+        .await
+        .expect("list campaigns")
+        .into_iter()
+        .next()
+        .expect("campaign created");
+    assert_eq!(campaign.sponsor_id, Some(sponsor_id));
+
+    let detail = latest_audit_detail(&h.pool, h.tenant_a, "campaign.created").await;
+    assert_eq!(detail["advertiser_name"], "Saved Adv");
+    assert_eq!(detail["payer_name"], "Saved Payer");
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn invalid_sponsor_requests_persist_nothing() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "invalid-sponsor").await;
+    let sponsor_id = sponsors::create_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Baseline".to_string(),
+            advertiser_name: "Baseline".to_string(),
+            payer_name: "Baseline Payer".to_string(),
+        },
+    )
+    .await
+    .expect("baseline sponsor");
+    let before = campaign_and_sponsor_counts(&h.pool, h.tenant_a).await;
+
+    let cases = [
+        (
+            format!("name=X&shop_id={shop_id}&kind=house&pricing_model=cpm&sponsor_id={sponsor_id}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("name=X&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id=&advertiser_name=Acme"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("name=X&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id=&advertiser_name=%20%20&payer_name=Acme%20Media"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("name=X&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id=abc"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("name=X&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id=0"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("name=X&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id=-1"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ];
+    for (form, expected) in cases {
+        let (status, body) = post_campaign(&h, &h.cookie_a, &form).await;
+        assert_eq!(status, expected, "{form}: {body}");
+    }
+
+    assert_eq!(
+        campaign_and_sponsor_counts(&h.pool, h.tenant_a).await,
+        before,
+        "a refused request persists neither a campaign nor a sponsor"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn unusable_sponsor_ids_all_answer_one_identical_404() {
+    let h = harness().await;
+    let shop_a = create_shop_for(&h.pool, h.tenant_a, "shop-a").await;
+    let other_shop_a = create_shop_for(&h.pool, h.tenant_a, "other-shop-a").await;
+    let shop_b = create_shop_for(&h.pool, h.tenant_b, "shop-b").await;
+
+    let elsewhere = |shop_id: i64| sponsors::NewSponsor {
+        shop_id,
+        name: "Elsewhere".to_string(),
+        advertiser_name: "Elsewhere".to_string(),
+        payer_name: "Elsewhere Payer".to_string(),
+    };
+    let same_tenant_other_shop =
+        sponsors::create_sponsor(&h.pool, TenantId(h.tenant_a), &elsewhere(other_shop_a))
+            .await
+            .expect("same-tenant sponsor on another shop");
+    let other_tenant = sponsors::create_sponsor(&h.pool, TenantId(h.tenant_b), &elsewhere(shop_b))
+        .await
+        .expect("sponsor in another tenant");
+    let missing = 999_999_999_i64;
+    let before = campaign_and_sponsor_counts(&h.pool, h.tenant_a).await;
+
+    let mut bodies = Vec::new();
+    for sponsor_id in [same_tenant_other_shop, other_tenant, missing] {
+        let (status, body) = post_campaign(
+            &h,
+            &h.cookie_a,
+            &format!(
+                "name=X&shop_id={shop_a}&kind=sponsor&pricing_model=cpm&sponsor_id={sponsor_id}"
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("sponsor not found"));
+        bodies.push(body);
+    }
+
+    assert!(
+        bodies.windows(2).all(|pair| pair[0] == pair[1]),
+        "wrong-shop, wrong-tenant and missing sponsors must look identical"
+    );
+    assert_eq!(
+        campaign_and_sponsor_counts(&h.pool, h.tenant_a).await,
+        before,
+        "a refused sponsor link persists nothing"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn sponsor_with_blank_stored_disclosure_is_refused() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "blank-disclosure").await;
+    let sponsor_id = sponsors::create_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Blank".to_string(),
+            advertiser_name: "   ".to_string(),
+            payer_name: "Acme Media".to_string(),
+        },
+    )
+    .await
+    .expect("create sponsor with blank advertiser");
+
+    let (status, body) = post_campaign(
+        &h,
+        &h.cookie_a,
+        &format!("name=X&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id={sponsor_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        campaign_and_sponsor_counts(&h.pool, h.tenant_a).await,
+        (0, 1)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn viewers_cannot_write_and_sponsors_see_only_their_own_campaigns() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "roles").await;
+    let sponsor_a = sponsors::create_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Sponsor A".to_string(),
+            advertiser_name: "Sponsor A".to_string(),
+            payer_name: "Payer A".to_string(),
+        },
+    )
+    .await
+    .expect("sponsor a");
+    let sponsor_b = sponsors::create_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Sponsor B".to_string(),
+            advertiser_name: "Sponsor B".to_string(),
+            payer_name: "Payer B".to_string(),
+        },
+    )
+    .await
+    .expect("sponsor b");
+    for (sponsor_id, name) in [(sponsor_a, "Campaign for A"), (sponsor_b, "Campaign for B")] {
+        campaigns::create_campaign_with_existing_sponsor(
+            &h.pool,
+            TenantId(h.tenant_a),
+            sponsor_id,
+            &paid_campaign(shop_id, name, 15_000),
+        )
+        .await
+        .expect("link campaign to sponsor");
+    }
+
+    let viewer = seed_member(&h.pool, h.tenant_a, "viewer", None).await;
+    let sponsor_session = seed_member(&h.pool, h.tenant_a, "sponsor", Some(sponsor_a)).await;
+    let before = campaign_and_sponsor_counts(&h.pool, h.tenant_a).await;
+
+    let (status, body) = post_campaign(
+        &h,
+        &viewer,
+        &format!("name=V&shop_id={shop_id}&kind=house&pricing_model=cpm"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = post_campaign(
+        &h,
+        &sponsor_session,
+        &format!("name=S&shop_id={shop_id}&kind=sponsor&pricing_model=cpm&sponsor_id={sponsor_a}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        campaign_and_sponsor_counts(&h.pool, h.tenant_a).await,
+        before
+    );
+
+    let (status, _, body) = call(&h.app, Method::GET, "/campaigns", &viewer, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !body.contains("action=\"/campaigns\""),
+        "viewers get no create form"
+    );
+    assert!(!body.contains("name=\"sponsor_id\""));
+
+    let (status, _, body) = call(&h.app, Method::GET, "/campaigns", &sponsor_session, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Campaign for A"));
+    assert!(
+        !body.contains("Campaign for B"),
+        "a sponsor never sees another sponsor's campaign"
+    );
+    assert!(!body.contains("action=\"/campaigns\""));
+    assert!(!body.contains("name=\"sponsor_id\""));
+    assert!(
+        !body.contains("Sponsor B"),
+        "other sponsors are never listed to a sponsor session"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn a_failed_sponsored_campaign_rolls_back_its_sponsor() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "rollback").await;
+
+    let result = campaigns::create_campaign_with_new_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Orphan".to_string(),
+            advertiser_name: "Orphan".to_string(),
+            payer_name: "Orphan Payer".to_string(),
+        },
+        &campaigns::NewCampaign {
+            unit_rate_minor: -1,
+            ..paid_campaign(shop_id, "Rejected", 0)
+        },
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "a negative unit rate violates a CHECK constraint"
+    );
+    assert_eq!(
+        campaign_and_sponsor_counts(&h.pool, h.tenant_a).await,
+        (0, 0),
+        "the sponsor insert rolled back with the failed campaign"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL/CLICKHOUSE_* set"]
+async fn a_live_linked_paid_campaign_is_a_billing_target() {
+    let h = harness().await;
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, "billing").await;
+    let created = campaigns::create_campaign_with_new_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Billed".to_string(),
+            advertiser_name: "Billed".to_string(),
+            payer_name: "Billed Payer".to_string(),
+        },
+        &paid_campaign(shop_id, "Billed CPM", 15_000),
+    )
+    .await
+    .expect("create sponsored campaign");
+
+    for event in [CampaignEvent::Submit, CampaignEvent::ChecksPassedNow] {
+        campaigns::transition_campaign_state(
+            &h.pool,
+            TenantId(h.tenant_a),
+            created.campaign_id,
+            event,
+            "owner",
+        )
+        .await
+        .expect("take campaign live");
+    }
+
+    let targets = billing::load_billing_close_targets(&h.pool)
+        .await
+        .expect("load billing targets");
+    let target = targets
+        .iter()
+        .find(|target| target.campaign_id == created.campaign_id)
+        .expect("the live sponsored campaign is a billing target");
+    assert_eq!(target.sponsor_id, created.sponsor.id);
+    assert_eq!(target.pricing_model, "cpm");
+    assert_eq!(target.unit_rate_minor, 15_000);
 }
