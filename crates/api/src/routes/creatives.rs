@@ -36,19 +36,19 @@ enum StudioMode {
 
 /// One uploaded (or cropped) variant: its canonical storefront URL, content hash and kind.
 #[derive(Debug, Clone)]
-struct StoredVariant {
-    url: String,
-    hash: String,
-    kind: media::ImageKind,
+pub(crate) struct StoredVariant {
+    pub(crate) url: String,
+    pub(crate) hash: String,
+    pub(crate) kind: media::ImageKind,
 }
 
 /// The three stored variants of one creative plus the focal point simple mode cropped around.
 #[derive(Debug, Clone)]
-struct StoredVariants {
-    desktop: StoredVariant,
-    tablet: StoredVariant,
-    mobile: StoredVariant,
-    focal: Option<(f32, f32)>,
+pub(crate) struct StoredVariants {
+    pub(crate) desktop: StoredVariant,
+    pub(crate) tablet: StoredVariant,
+    pub(crate) mobile: StoredVariant,
+    pub(crate) focal: Option<(f32, f32)>,
 }
 
 pub async fn page(
@@ -488,7 +488,7 @@ async fn store_pro_variants(
 
 /// Simple mode: one source image is validated, then cropped around the chosen focal point (or
 /// the local saliency focal point when the form leaves it unset) into the three studio variants.
-async fn store_simple_variants(
+pub(crate) async fn store_simple_variants(
     media_dir: &std::path::Path,
     store: &dyn sc_storage::ObjectStore,
     file: Option<Vec<u8>>,
