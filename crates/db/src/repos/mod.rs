@@ -10,6 +10,7 @@ pub mod billing;
 pub mod campaigns;
 pub mod connectors;
 pub mod creatives;
+pub mod first_banner_drafts;
 pub mod invoices;
 pub mod line_items;
 pub mod orders;
