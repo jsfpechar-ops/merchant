@@ -219,16 +219,7 @@ pub async fn rollback_and_republish(
     )
     .await?;
 
-    let prior: Option<Value> = sqlx::query_scalar(
-        "SELECT setup_json FROM publishes WHERE tenant_id = $1 AND shop_id = $2 AND version < $3 \
-         AND state IN ('live', 'superseded') ORDER BY version DESC LIMIT 1",
-    )
-    .bind(tenant_id.as_i64())
-    .bind(shop_id)
-    .bind(version)
-    .fetch_optional(&mut *tx)
-    .await
-    .context("load prior compiled setup for rollback")?;
+    let prior = prior_setup_in_tx(&mut tx, tenant_id, shop_id, version).await?;
 
     let restored_setup = prior.unwrap_or_else(
         || serde_json::json!({ "schema": 3, "reason": "rollback", "shop_id": shop_id }),
@@ -240,6 +231,43 @@ pub async fn rollback_and_republish(
     tx.commit().await.context("commit rollback and republish")?;
 
     Ok((shop_id, new_publish_id, new_version))
+}
+
+/// The compiled setup a rollback of the publish at `version` restores: the newest live or superseded
+/// publish before it. `None` means there is nothing to restore and the rollback falls back to a
+/// minimal request.
+async fn prior_setup_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: TenantId,
+    shop_id: i64,
+    version: i64,
+) -> anyhow::Result<Option<Value>> {
+    sqlx::query_scalar(
+        "SELECT setup_json FROM publishes WHERE tenant_id = $1 AND shop_id = $2 AND version < $3 \
+         AND state IN ('live', 'superseded') ORDER BY version DESC LIMIT 1",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await
+    .context("load prior compiled setup for rollback")
+}
+
+/// What a rollback of the publish at `version` would put back on the storefront, so the dashboard
+/// can refuse a rollback that would revive a banner the merchant has since paused or ended.
+pub async fn restorable_setup_for_rollback(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    version: i64,
+) -> anyhow::Result<Option<Value>> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let prior = prior_setup_in_tx(&mut tx, tenant_id, shop_id, version).await?;
+    tx.commit()
+        .await
+        .context("commit restorable setup lookup")?;
+    Ok(prior)
 }
 
 pub async fn list_publishes(
