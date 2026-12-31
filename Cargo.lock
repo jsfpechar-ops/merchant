@@ -2185,12 +2185,15 @@ name = "merchant"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "sc-analytics",
  "sc-api",
  "sc-collector",
+ "sc-db",
  "sc-event-sink",
  "sc-telemetry",
  "sc-workers",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
