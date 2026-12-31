@@ -658,84 +658,6 @@ impl ActionStore for MemoryActionStore {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::risk::AutonomyLevel;
-
-    #[tokio::test]
-    async fn memory_store_defaults_to_copilot_and_append_only_ids() {
-        let tenant = TenantId(4);
-        let store = MemoryActionStore::new(Utc::now());
-        let config = store.autonomy_config(tenant, 7).await.expect("config");
-        assert_eq!(config.level, AutonomyLevel::Copilot);
-        assert_eq!(config.max_daily_medium_changes, 5);
-
-        let first = store
-            .append(
-                tenant,
-                NewExecution::new(
-                    7,
-                    "pause",
-                    RiskClass::Low,
-                    "human:1",
-                    "applied",
-                    Value::Null,
-                ),
-            )
-            .await
-            .expect("append");
-        let second = store
-            .append(
-                tenant,
-                NewExecution::new(7, "pause", RiskClass::Low, "human:1", "undone", Value::Null),
-            )
-            .await
-            .expect("append");
-        assert_eq!(second, first + 1);
-        assert_eq!(store.recent(tenant, 7, 10).await.expect("recent").len(), 2);
-    }
-
-    #[tokio::test]
-    async fn medium_changes_are_counted_within_the_last_24_hours() {
-        let tenant = TenantId(1);
-        let now = Utc::now();
-        let store = MemoryActionStore::new(now);
-        for _ in 0..3 {
-            store
-                .append(
-                    tenant,
-                    NewExecution::new(
-                        2,
-                        "publish",
-                        RiskClass::Medium,
-                        "autopilot",
-                        "applied",
-                        Value::Null,
-                    ),
-                )
-                .await
-                .expect("append");
-        }
-        assert_eq!(
-            store
-                .medium_changes_last_24h(tenant, 2)
-                .await
-                .expect("count"),
-            3
-        );
-
-        store.set_now(now + Duration::hours(25));
-        assert_eq!(
-            store
-                .medium_changes_last_24h(tenant, 2)
-                .await
-                .expect("count"),
-            0
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The production domain store
 // ---------------------------------------------------------------------------
@@ -920,5 +842,83 @@ impl DomainStore for PostgresDomainStore {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::risk::AutonomyLevel;
+
+    #[tokio::test]
+    async fn memory_store_defaults_to_copilot_and_append_only_ids() {
+        let tenant = TenantId(4);
+        let store = MemoryActionStore::new(Utc::now());
+        let config = store.autonomy_config(tenant, 7).await.expect("config");
+        assert_eq!(config.level, AutonomyLevel::Copilot);
+        assert_eq!(config.max_daily_medium_changes, 5);
+
+        let first = store
+            .append(
+                tenant,
+                NewExecution::new(
+                    7,
+                    "pause",
+                    RiskClass::Low,
+                    "human:1",
+                    "applied",
+                    Value::Null,
+                ),
+            )
+            .await
+            .expect("append");
+        let second = store
+            .append(
+                tenant,
+                NewExecution::new(7, "pause", RiskClass::Low, "human:1", "undone", Value::Null),
+            )
+            .await
+            .expect("append");
+        assert_eq!(second, first + 1);
+        assert_eq!(store.recent(tenant, 7, 10).await.expect("recent").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn medium_changes_are_counted_within_the_last_24_hours() {
+        let tenant = TenantId(1);
+        let now = Utc::now();
+        let store = MemoryActionStore::new(now);
+        for _ in 0..3 {
+            store
+                .append(
+                    tenant,
+                    NewExecution::new(
+                        2,
+                        "publish",
+                        RiskClass::Medium,
+                        "autopilot",
+                        "applied",
+                        Value::Null,
+                    ),
+                )
+                .await
+                .expect("append");
+        }
+        assert_eq!(
+            store
+                .medium_changes_last_24h(tenant, 2)
+                .await
+                .expect("count"),
+            3
+        );
+
+        store.set_now(now + Duration::hours(25));
+        assert_eq!(
+            store
+                .medium_changes_last_24h(tenant, 2)
+                .await
+                .expect("count"),
+            0
+        );
     }
 }
