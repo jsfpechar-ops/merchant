@@ -14,14 +14,18 @@ use clickhouse::Client;
 use sc_analytics::billing_query::{
     query_late_sivt_delta, query_verified_sponsor_usage, SponsorCampaignDailyUsage,
 };
+use sc_analytics::billing_spend::{
+    days_since_epoch, upsert_billing_spend_daily, BillingSpendDailyRow,
+};
 use sc_core::limits::BILLING_DAY_CLOSE_DELAY;
 use sc_core::state_machines::{BillingDayEvent, BillingDayState};
 use sc_core::TenantId;
 use sc_db::repos::billing::{
     append_campaign_ledger_credit, append_ledger_credit, campaign_late_ivt_reference,
     campaign_spend_minor, freeze_sponsor_day_with_campaigns, get_usage_snapshot,
-    late_ivt_reference, list_campaign_usage_snapshots_for_day, load_billing_close_targets,
-    BillingCloseTarget, CampaignDayCloseInput, CloseSponsorDayWithCampaignsInput,
+    late_ivt_reference, list_campaign_billing_spend_for_shop,
+    list_campaign_usage_snapshots_for_day, load_billing_close_targets, BillingCloseTarget,
+    CampaignBillingSpendRow, CampaignDayCloseInput, CloseSponsorDayWithCampaignsInput,
 };
 use sc_db::repos::invoices::record_billing_day_closure;
 use sc_db::repos::traffic_quality::is_sivt_complete_for_day;
@@ -433,6 +437,7 @@ pub async fn close_due_days_with(
         )
         .await?;
 
+        let mut shop_frozen = false;
         for (sponsor_id, currency) in pending {
             // Skip sponsors with no verified events for this day: `sc_billing_close_targets()`
             // includes paused/exhausted/completed campaigns, and freezing empty rows would bloat
@@ -455,6 +460,7 @@ pub async fn close_due_days_with(
             let frozen = freeze_sponsor_day_with_campaigns(pool, tenant_id, &input).await?;
             if frozen {
                 tick.sponsors_closed += 1;
+                shop_frozen = true;
                 let transition = BillingDayState::Closing
                     .transition(BillingDayEvent::FreezeSnapshot)
                     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -471,6 +477,21 @@ pub async fn close_due_days_with(
                 .await?;
             } else {
                 tick.sponsors_already_closed += 1;
+            }
+        }
+
+        if shop_frozen {
+            if let Err(error) =
+                sync_billing_spend_for_shop(pool, client, tenant_id, shop.shop_id, shop.billing_day)
+                    .await
+            {
+                tracing::warn!(
+                    %error,
+                    tenant_id = tenant_id.as_i64(),
+                    shop_id = shop.shop_id,
+                    billing_day = %shop.billing_day,
+                    "failed to sync billing spend to ClickHouse after close; will retry on catch-up"
+                );
             }
         }
     }
@@ -516,6 +537,7 @@ pub async fn issue_late_ivt_credits_at(
             continue;
         }
         let tenant_id = TenantId(shop.tenant_id);
+        let mut earliest_credited: Option<NaiveDate> = None;
 
         for offset in 0..lookback_days.max(1) {
             let Some(day) = shop
@@ -628,6 +650,8 @@ pub async fn issue_late_ivt_credits_at(
                             .checked_add(credit_minor)
                             .context("total late-IVT credit overflows i64 minor units")?;
                         issued_any = true;
+                        earliest_credited =
+                            Some(earliest_credited.map_or(day, |earliest| earliest.min(day)));
                     }
                     if issued_any {
                         record_billing_day_closure(
@@ -698,6 +722,8 @@ pub async fn issue_late_ivt_credits_at(
                     BillingDayEvent::IssueLateCredit.as_str(),
                 )
                 .await?;
+                earliest_credited =
+                    Some(earliest_credited.map_or(day, |earliest| earliest.min(day)));
                 tick.credits_issued += 1;
                 tick.credited_minor = tick
                     .credited_minor
@@ -705,9 +731,95 @@ pub async fn issue_late_ivt_credits_at(
                     .context("total late-IVT credit overflows i64 minor units")?;
             }
         }
+
+        if let Some(since_day) = earliest_credited {
+            if let Err(error) =
+                sync_billing_spend_for_shop(pool, client, tenant_id, shop.shop_id, since_day).await
+            {
+                tracing::warn!(
+                    %error,
+                    tenant_id = tenant_id.as_i64(),
+                    shop_id = shop.shop_id,
+                    billing_day = %since_day,
+                    "failed to sync billing spend to ClickHouse after late-IVT credit; will retry on catch-up"
+                );
+            }
+        }
     }
 
     Ok(tick)
+}
+
+/// How many days back the periodic spend sync re-reads. A sync that failed after a close or a credit
+/// is repaired within this window, so no manual backfill is needed for a transient ClickHouse outage.
+pub const SPEND_SYNC_LOOKBACK_DAYS: i64 = 14;
+
+fn billing_spend_row(row: &CampaignBillingSpendRow) -> anyhow::Result<BillingSpendDailyRow> {
+    Ok(BillingSpendDailyRow {
+        tenant_id: u64::try_from(row.tenant_id).context("tenant id must be positive")?,
+        shop_id: u64::try_from(row.shop_id).context("shop id must be positive")?,
+        sponsor_id: u64::try_from(row.sponsor_id).context("sponsor id must be positive")?,
+        campaign_id: u64::try_from(row.campaign_id).context("campaign id must be positive")?,
+        billing_day: days_since_epoch(row.billing_day)?,
+        currency: row.currency.clone(),
+        gross_minor: row.gross_minor,
+        credits_minor: row.credits_minor,
+        net_spend_minor: row.net_spend_minor,
+        version: u64::try_from(row.updated_at_ms.max(0))?,
+    })
+}
+
+/// Copies one shop's exact per-campaign spend from `since_day` onwards into `billing_spend_daily`.
+///
+/// Idempotent: the row version is the newest freeze or credit time, so re-running the sync writes the
+/// same copy, and a later credit writes a higher version that replaces it.
+pub async fn sync_billing_spend_for_shop(
+    pool: &PgPool,
+    client: &Client,
+    tenant_id: TenantId,
+    shop_id: i64,
+    since_day: NaiveDate,
+) -> anyhow::Result<usize> {
+    let spend = list_campaign_billing_spend_for_shop(pool, tenant_id, shop_id, since_day).await?;
+    let rows = spend
+        .iter()
+        .map(billing_spend_row)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    upsert_billing_spend_daily(client, &rows).await
+}
+
+/// Syncs every shop with a billable campaign. One failing shop never blocks the others: its error is
+/// logged, the remaining shops still sync, and the first error is returned once the pass finishes.
+pub async fn sync_recent_billing_spend(
+    pool: &PgPool,
+    client: &Client,
+    now_utc: DateTime<Utc>,
+    lookback_days: i64,
+) -> anyhow::Result<usize> {
+    let since_day = now_utc.date_naive() - chrono::Duration::days(lookback_days.max(1));
+    let mut shops: Vec<(i64, i64)> = load_billing_close_targets(pool)
+        .await?
+        .iter()
+        .map(|target| (target.tenant_id, target.shop_id))
+        .collect();
+    shops.sort_unstable();
+    shops.dedup();
+
+    let mut synced = 0;
+    let mut first_error: Option<anyhow::Error> = None;
+    for (tenant, shop) in shops {
+        match sync_billing_spend_for_shop(pool, client, TenantId(tenant), shop, since_day).await {
+            Ok(count) => synced += count,
+            Err(error) => {
+                tracing::warn!(%error, tenant_id = tenant, shop_id = shop, "billing spend sync failed for shop");
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(synced),
+    }
 }
 
 pub async fn run_billing_loop(
@@ -742,6 +854,12 @@ pub async fn run_billing_loop(
                         "late-IVT credit tick complete"
                     ),
                     Err(error) => tracing::error!(%error, "late-IVT credit tick failed"),
+                }
+                match sync_recent_billing_spend(&pool, &client, Utc::now(), SPEND_SYNC_LOOKBACK_DAYS)
+                    .await
+                {
+                    Ok(rows_synced) => tracing::info!(rows_synced, "billing spend sync tick complete"),
+                    Err(error) => tracing::error!(%error, "billing spend sync tick failed"),
                 }
             }
             result = shutdown.changed() => {

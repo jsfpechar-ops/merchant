@@ -553,6 +553,78 @@ pub async fn list_campaign_usage_snapshots_for_campaign(
     Ok(rows)
 }
 
+/// One frozen campaign-day with its net billed spend, the exact source of `billing_spend_daily`.
+///
+/// `net_spend_minor` is `billed_gross_minor` less the campaign's own late-IVT credits for that day,
+/// floored at zero. `updated_at_ms` is the newest of the freeze and any credit, so a later correction
+/// always carries a higher ClickHouse `version` than the copy it replaces.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct CampaignBillingSpendRow {
+    pub tenant_id: i64,
+    pub shop_id: i64,
+    pub sponsor_id: i64,
+    pub campaign_id: i64,
+    pub billing_day: NaiveDate,
+    pub currency: String,
+    pub gross_minor: i64,
+    pub credits_minor: i64,
+    pub net_spend_minor: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Every frozen campaign-day of one shop from `since_day` onwards, with its exact net billed spend.
+///
+/// Per-campaign rows only: a sponsor-day total is never split across campaigns, so no row is ever
+/// prorated. Credits are summed per `(campaign, day)` before the join, so one campaign-day yields one
+/// row however many late-IVT entries it has.
+pub async fn list_campaign_billing_spend_for_shop(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    since_day: NaiveDate,
+) -> anyhow::Result<Vec<CampaignBillingSpendRow>> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let rows = sqlx::query_as::<_, CampaignBillingSpendRow>(
+        "SELECT s.tenant_id, s.shop_id, s.sponsor_id, s.campaign_id, s.billing_day, \
+         s.currency, \
+         s.billed_gross_minor AS gross_minor, \
+         COALESCE(cr.credits_minor, 0)::BIGINT AS credits_minor, \
+         GREATEST(0::BIGINT, s.billed_gross_minor - COALESCE(cr.credits_minor, 0)::BIGINT) \
+             AS net_spend_minor, \
+         (EXTRACT(EPOCH FROM GREATEST(s.frozen_at, COALESCE(cr.last_credit_at, s.frozen_at))) \
+             * 1000)::BIGINT AS updated_at_ms \
+         FROM campaign_usage_snapshots s \
+         LEFT JOIN ( \
+             SELECT tenant_id, shop_id, campaign_id, billing_day, \
+                    COALESCE(SUM(amount_minor), 0)::BIGINT AS credits_minor, \
+                    MAX(created_at) AS last_credit_at \
+             FROM billing_ledger \
+             WHERE tenant_id = $1 \
+               AND shop_id = $2 \
+               AND entry_type = 'credit' \
+               AND campaign_id IS NOT NULL \
+               AND billing_day IS NOT NULL \
+               AND billing_day >= $3 \
+             GROUP BY tenant_id, shop_id, campaign_id, billing_day \
+         ) cr ON cr.tenant_id = s.tenant_id \
+             AND cr.shop_id = s.shop_id \
+             AND cr.campaign_id = s.campaign_id \
+             AND cr.billing_day = s.billing_day \
+         WHERE s.tenant_id = $1 AND s.shop_id = $2 AND s.billing_day >= $3 \
+         ORDER BY s.billing_day ASC, s.campaign_id ASC",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(since_day)
+    .fetch_all(&mut *tx)
+    .await
+    .context("list campaign billing spend for a shop")?;
+    tx.commit()
+        .await
+        .context("commit campaign billing spend read")?;
+    Ok(rows)
+}
+
 /// The deterministic reference of a late-IVT credit for one frozen sponsor-day.
 ///
 /// Re-running the SIVT rules can discover the same late finding again; the reference (and the
