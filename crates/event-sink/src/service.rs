@@ -11,11 +11,25 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tracing::Instrument;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_REQUEST_MAX_BYTES: usize = 1024;
 
-pub async fn run() -> anyhow::Result<()> {
+pub struct EventSinkService {
+    cfg: SinkConfig,
+    archiver: LocalParquetArchiver,
+    metrics: PipelineMetrics,
+    nats: async_nats::Client,
+    probe: Option<ProbeListener>,
+}
+
+struct ProbeListener {
+    addr: String,
+    listener: TcpListener,
+}
+
+pub async fn prepare() -> anyhow::Result<EventSinkService> {
     let cfg = SinkConfig::from_env();
     let archive_dir = PathBuf::from(
         std::env::var("ARCHIVE_DIR").unwrap_or_else(|_| "./data/archive".to_string()),
@@ -27,23 +41,66 @@ pub async fn run() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("connect event-sink to NATS at {}", cfg.nats_url))?;
 
-    if let Some(addr) = health_addr_from_env() {
-        let probe_nats = nats.clone();
-        let probe_clickhouse = cfg.clickhouse.clone();
-        tokio::spawn(async move {
-            if let Err(err) = serve_probes(addr.clone(), probe_nats, probe_clickhouse).await {
-                tracing::error!(error = %err, addr, "event-sink health probe listener stopped");
-            }
-        });
-    }
+    let probe = match health_addr_from_env() {
+        Some(addr) => {
+            let listener = TcpListener::bind(&addr)
+                .await
+                .with_context(|| format!("bind event-sink health probe on {addr}"))?;
+            Some(ProbeListener { addr, listener })
+        }
+        None => None,
+    };
 
+    Ok(EventSinkService {
+        cfg,
+        archiver,
+        metrics,
+        nats,
+        probe,
+    })
+}
+
+impl EventSinkService {
+    pub async fn run(self, shutdown: tokio::sync::watch::Receiver<bool>) -> anyhow::Result<()> {
+        let probe_task = self.probe.map(|probe| {
+            tokio::spawn(
+                serve_probes(
+                    probe.listener,
+                    probe.addr,
+                    self.nats.clone(),
+                    self.cfg.clickhouse.clone(),
+                    shutdown.clone(),
+                )
+                .in_current_span(),
+            )
+        });
+
+        let result = run_sink(self.cfg, self.archiver, self.metrics, self.nats, shutdown).await;
+
+        if let Some(task) = probe_task {
+            // The sink can stop without a shutdown signal (for example a failed stream setup). The
+            // probe must not keep the sink task alive in that case, or the supervisor never sees it exit.
+            task.abort();
+            match task.await {
+                Ok(()) => {}
+                Err(err) if err.is_cancelled() => {}
+                Err(err) => {
+                    tracing::error!(error = %err, "event-sink health probe task panicked");
+                }
+            }
+        }
+        result
+    }
+}
+
+pub async fn run() -> anyhow::Result<()> {
+    let service = prepare().await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;
         let _ = shutdown_tx.send(true);
     });
-
-    run_sink(cfg, archiver, metrics, nats, shutdown_rx).await
+    service.run(shutdown_rx).await
 }
 
 fn health_addr_from_env() -> Option<String> {
@@ -77,17 +134,20 @@ async fn wait_for_shutdown_signal() {
 }
 
 async fn serve_probes(
+    listener: TcpListener,
     addr: String,
     nats: async_nats::Client,
     clickhouse: ClickHouseConfig,
-) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(&addr)
-        .await
-        .with_context(|| format!("bind event-sink health probe on {addr}"))?;
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     tracing::info!(addr, "sc-event-sink health probe listening");
 
     loop {
-        let (mut socket, _peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            _ = shutdown.wait_for(|&flag| flag) => break,
+            accepted = listener.accept() => accepted,
+        };
+        let (mut socket, _peer) = match accepted {
             Ok(accepted) => accepted,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to accept event-sink probe connection");
@@ -103,6 +163,7 @@ async fn serve_probes(
             }
         });
     }
+    tracing::info!(addr, "sc-event-sink health probe stopped");
 }
 
 async fn answer_probe(

@@ -47,6 +47,13 @@ impl EventPublisher {
         self.jetstream.read().await.is_some()
     }
 
+    async fn current_jetstream(&self) -> Option<jetstream::Context> {
+        // Return an owned clone so the `RwLockReadGuard` is always dropped before callers can
+        // acquire a write lock on `self.jetstream` (a Rust 2021 `if let` scrutinee holds guards
+        // across the whole block).
+        self.jetstream.read().await.clone()
+    }
+
     pub async fn connect_nats(&self) -> anyhow::Result<()> {
         let client =
             tokio::time::timeout(Duration::from_secs(3), async_nats::connect(&self.nats_url))
@@ -78,7 +85,7 @@ impl EventPublisher {
             return Ok(());
         }
 
-        if let Some(js) = self.jetstream.read().await.clone() {
+        if let Some(js) = self.current_jetstream().await {
             let (acked, unacked) = self.publish_batch(&js, events).await?;
             if unacked.is_empty() {
                 return Ok(());
@@ -131,15 +138,17 @@ impl EventPublisher {
                     ack_indexes.push(index);
                 }
                 Ok(Err(err)) => {
-                    tracing::warn!(error = %err, "failed to enqueue NATS publish");
-                    failed_indexes.push(index);
+                    tracing::warn!(error = %err, "failed to enqueue NATS publish; spooling remainder");
+                    failed_indexes.extend(index..events.len());
+                    break;
                 }
                 Err(_) => {
                     tracing::warn!(
                         timeout_secs = PUBLISH_ACK_TIMEOUT.as_secs(),
-                        "NATS publish enqueue timed out"
+                        "NATS publish enqueue timed out; spooling remainder"
                     );
-                    failed_indexes.push(index);
+                    failed_indexes.extend(index..events.len());
+                    break;
                 }
             }
         }
@@ -229,7 +238,7 @@ impl EventPublisher {
             if !self.is_nats_connected().await {
                 self.connect_nats().await?;
             }
-            let Some(js) = self.jetstream.read().await.clone() else {
+            let Some(js) = self.current_jetstream().await else {
                 return Ok(drained_events);
             };
 

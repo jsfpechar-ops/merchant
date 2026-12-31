@@ -43,10 +43,11 @@ the same superuser and the distinction is inert.
 
 ```sh
 MIGRATION_DATABASE_URL=postgres://merchant:merchant@127.0.0.1:5432/merchant \
-  cargo run -p sc-db --bin sc-migrate-pg
+  cargo run -p merchant -- migrate pg
 ```
 
-`MIGRATION_DATABASE_URL` falls back to `DATABASE_URL` when unset.
+`MIGRATION_DATABASE_URL` falls back to `DATABASE_URL` when unset. `sc-migrate-pg` runs the same
+`run_migrations_from_env` function and stays available for existing deploy jobs.
 
 ## How to test
 

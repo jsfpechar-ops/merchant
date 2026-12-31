@@ -1,6 +1,6 @@
 //! Collector service: env configuration, GIVT list validation, NATS publisher with the disk spool,
-//! and the HTTP listener. The `sc-collector` binary and `merchant serve --role collector` both run
-//! [`run`].
+//! and the HTTP listener. The `sc-collector` binary runs [`run`]; `merchant serve` runs
+//! [`prepare`] and [`CollectorService::run`] so every role shares one shutdown signal.
 
 use crate::http::{router, CollectorState};
 use crate::ivt::IvtClassifier;
@@ -8,14 +8,26 @@ use crate::publisher::EventPublisher;
 use crate::rate_limit::SaltedIpRateLimiter;
 use crate::spool::DiskSpool;
 use anyhow::Context;
+use axum::Router;
 use sc_core::limits::IVT_LIST_RELOAD_INTERVAL;
 use sc_telemetry::PipelineMetrics;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::net::TcpListener;
+use tokio::sync::{watch, RwLock};
+use tracing::Instrument;
 
-pub async fn run() -> anyhow::Result<()> {
+pub struct CollectorService {
+    listener: TcpListener,
+    addr: String,
+    trust_proxy_headers: bool,
+    publisher: EventPublisher,
+    ivt: Arc<RwLock<IvtClassifier>>,
+    app: Router,
+}
+
+pub async fn prepare() -> anyhow::Result<CollectorService> {
     let addr = std::env::var("COLLECTOR_ADDR").unwrap_or_else(|_| "127.0.0.1:8081".to_string());
     let nats_url =
         std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".to_string());
@@ -42,39 +54,97 @@ pub async fn run() -> anyhow::Result<()> {
     let spool = DiskSpool::new(spool_dir)?;
     let publisher = EventPublisher::new(nats_url, stream_name, spool, metrics.clone()).await;
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let drain_task = tokio::spawn(publisher.clone().drain_loop(shutdown_rx.clone()));
-    let ivt_reload_task = tokio::spawn(IvtClassifier::reload_loop(
-        Arc::clone(&ivt),
-        IVT_LIST_RELOAD_INTERVAL,
-        shutdown_rx,
-    ));
-
     let app = router(CollectorState {
-        publisher,
-        ivt,
+        publisher: publisher.clone(),
+        ivt: Arc::clone(&ivt),
         metrics,
         rate_limiter: Arc::new(std::sync::Mutex::new(SaltedIpRateLimiter::from_defaults())),
         trust_proxy_headers,
     });
 
-    let listener = tokio::net::TcpListener::bind(&addr)
+    let listener = TcpListener::bind(&addr)
         .await
         .with_context(|| format!("bind collector on {addr}"))?;
-    tracing::info!(%addr, trust_proxy_headers, "sc-collector listening");
 
-    axum::serve(
+    Ok(CollectorService {
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = shutdown_tx.send(true);
+        addr,
+        trust_proxy_headers,
+        publisher,
+        ivt,
+        app,
     })
-    .await
-    .context("serve sc-collector")?;
+}
 
-    let _ = drain_task.await;
-    let _ = ivt_reload_task.await;
-    Ok(())
+impl CollectorService {
+    pub async fn run(self, shutdown: watch::Receiver<bool>) -> anyhow::Result<()> {
+        let drain_task = tokio::spawn(
+            self.publisher
+                .clone()
+                .drain_loop(shutdown.clone())
+                .in_current_span(),
+        );
+        let ivt_reload_task = tokio::spawn(
+            IvtClassifier::reload_loop(
+                Arc::clone(&self.ivt),
+                IVT_LIST_RELOAD_INTERVAL,
+                shutdown.clone(),
+            )
+            .in_current_span(),
+        );
+
+        tracing::info!(
+            addr = %self.addr,
+            trust_proxy_headers = self.trust_proxy_headers,
+            "sc-collector listening"
+        );
+
+        axum::serve(
+            self.listener,
+            self.app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(wait_for_shutdown(shutdown))
+        .await
+        .context("serve sc-collector")?;
+
+        let _ = drain_task.await;
+        let _ = ivt_reload_task.await;
+        Ok(())
+    }
+}
+
+pub async fn run() -> anyhow::Result<()> {
+    let service = prepare().await?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        wait_for_os_shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+    service.run(shutdown_rx).await
+}
+
+async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|&flag| flag).await;
+}
+
+async fn wait_for_os_shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate => {}
+    }
 }

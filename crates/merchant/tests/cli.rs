@@ -1,17 +1,24 @@
-//! Process-level checks for the `merchant` launcher. Every invocation starts from a cleared
+//! Process-level checks for the `merchant` binary. Every invocation starts from a cleared
 //! environment so help, version and usage paths are proven not to read configuration.
 
 use std::ffi::OsStr;
-use std::process::{Command, Output};
+use std::net::{SocketAddr, TcpListener};
+use std::process::{Command, ExitStatus, Output};
+use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: merchant serve --role <api|collector|event-sink|workers>";
+const USAGE: &str =
+    "Usage: merchant <serve [--role <api|collector|event-sink|workers>] | migrate <pg|ch>>";
+
+fn merchant() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_merchant"))
+}
 
 fn run_clean<I, S>(args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Command::new(env!("CARGO_BIN_EXE_merchant"))
+    merchant()
         .env_clear()
         .args(args)
         .output()
@@ -30,6 +37,13 @@ fn assert_usage_error(output: &Output) {
     assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(output));
     assert_eq!(stdout(output), "");
     assert_eq!(stderr(output), format!("{USAGE}\n"));
+}
+
+fn reserve_free_addr() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("reserve port")
+        .local_addr()
+        .expect("reserved local addr")
 }
 
 #[test]
@@ -57,20 +71,22 @@ fn version_flag_prints_package_version_and_exits_zero() {
 fn missing_or_malformed_arguments_exit_two_with_usage_on_stderr() {
     let cases: &[&[&str]] = &[
         &[],
-        &["serve"],
+        &["serve", "extra"],
         &["serve", "--role"],
         &["serve", "--role", "fake"],
         &["serve", "--role", "api", "extra"],
         &["serve", "--role", "api", "--role", "collector"],
         &["--role", "api"],
+        &["migrate"],
+        &["migrate", "fake"],
+        &["migrate", "pg", "extra"],
         &["--help", "extra"],
         &["--version", "extra"],
     ];
     for case in cases {
         let output = run_clean(*case);
+        assert_usage_error(&output);
         assert_eq!(output.status.code(), Some(2), "arguments: {case:?}");
-        assert_eq!(stdout(&output), "", "arguments: {case:?}");
-        assert_eq!(stderr(&output), format!("{USAGE}\n"), "arguments: {case:?}");
     }
 }
 
@@ -82,11 +98,12 @@ fn non_utf8_argument_exits_two_with_usage_on_stderr() {
     let bad = OsStr::from_bytes(&[0xff]);
     assert_usage_error(&run_clean([bad]));
     assert_usage_error(&run_clean([OsStr::new("serve"), OsStr::new("--role"), bad]));
+    assert_usage_error(&run_clean([OsStr::new("migrate"), bad]));
 }
 
 #[test]
 fn serve_api_runs_the_auth_guard_before_binding() {
-    let output = Command::new(env!("CARGO_BIN_EXE_merchant"))
+    let output = merchant()
         .env_clear()
         .env("APP_ENV", "production")
         .env("DEV_AUTH_BYPASS", "true")
@@ -97,6 +114,66 @@ fn serve_api_runs_the_auth_guard_before_binding() {
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     assert!(
         stderr(&output).contains("DEV_AUTH_BYPASS"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn combined_serve_runs_the_auth_guard_before_binding_any_listener() {
+    let api_addr = reserve_free_addr();
+    let collector_addr = reserve_free_addr();
+
+    let output = merchant()
+        .env_clear()
+        .env("APP_ENV", "production")
+        .env("DEV_AUTH_BYPASS", "true")
+        .env("OTEL_ENABLED", "false")
+        .env("API_ADDR", api_addr.to_string())
+        .env("COLLECTOR_ADDR", collector_addr.to_string())
+        .arg("serve")
+        .output()
+        .expect("spawn merchant");
+
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("DEV_AUTH_BYPASS"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    TcpListener::bind(api_addr).expect("api address must stay unbound");
+    TcpListener::bind(collector_addr).expect("collector address must stay unbound");
+}
+
+#[test]
+fn migrate_pg_without_a_database_url_names_the_missing_variable() {
+    let output = merchant()
+        .env_clear()
+        .env("OTEL_ENABLED", "false")
+        .args(["migrate", "pg"])
+        .output()
+        .expect("spawn merchant");
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("MIGRATION_DATABASE_URL"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn migrate_ch_reports_an_unreachable_clickhouse_and_exits_one() {
+    let closed = reserve_free_addr();
+    let output = merchant()
+        .env_clear()
+        .env("OTEL_ENABLED", "false")
+        .env("CLICKHOUSE_URL", format!("http://{closed}"))
+        .args(["migrate", "ch"])
+        .output()
+        .expect("spawn merchant");
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).starts_with("merchant: "),
         "stderr: {}",
         stderr(&output)
     );
@@ -119,27 +196,44 @@ impl Drop for DirGuard {
     }
 }
 
+#[cfg(unix)]
+fn send_sigterm(pid: u32) {
+    let status = Command::new("kill")
+        .arg("-TERM")
+        .arg(pid.to_string())
+        .status()
+        .expect("run kill -TERM");
+    assert!(status.success(), "kill -TERM {pid} failed");
+}
+
+fn wait_for_exit(child: &mut std::process::Child, timeout: Duration) -> ExitStatus {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "merchant did not exit within {timeout:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn serve_collector_reports_spooling_when_nats_is_unavailable() {
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::time::{Duration, Instant};
+    use std::net::TcpStream;
 
-    let collector_addr = TcpListener::bind("127.0.0.1:0")
-        .expect("reserve collector port")
-        .local_addr()
-        .expect("collector local addr");
-    let closed_nats_addr = TcpListener::bind("127.0.0.1:0")
-        .expect("reserve unused nats port")
-        .local_addr()
-        .expect("nats local addr");
+    let collector_addr = reserve_free_addr();
+    let closed_nats_addr = reserve_free_addr();
     let spool_dir = std::env::temp_dir().join(format!(
         "merchant-cli-collector-spool-{}",
         std::process::id()
     ));
     let _spool_guard = DirGuard(spool_dir.clone());
 
-    let child = Command::new(env!("CARGO_BIN_EXE_merchant"))
+    let child = merchant()
         .env_clear()
         .env("APP_ENV", "dev")
         .env("OTEL_ENABLED", "false")
@@ -185,4 +279,15 @@ fn serve_collector_reports_spooling_when_nats_is_unavailable() {
         response.contains(r#"{"status":"spooling","nats_connected":false}"#),
         "expected spooling readiness body, got: {response:?}"
     );
+
+    #[cfg(unix)]
+    {
+        send_sigterm(guard.0.id());
+        let status = wait_for_exit(&mut guard.0, Duration::from_secs(20));
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "merchant collector must exit cleanly on SIGTERM: {status}"
+        );
+    }
 }

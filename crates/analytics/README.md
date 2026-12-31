@@ -33,8 +33,11 @@ CLICKHOUSE_URL=http://127.0.0.1:8123 \
 CLICKHOUSE_DATABASE=merchant \
 CLICKHOUSE_USER=merchant \
 CLICKHOUSE_PASSWORD=merchant \
-  cargo run -p sc-analytics --bin sc-migrate-ch
+  cargo run -p merchant -- migrate ch
 ```
+
+`sc-migrate-ch` runs the same `run_migrations_from_env` function and stays available for existing
+deploy jobs.
 
 ## How to test
 

@@ -30,7 +30,7 @@ The rules for writing code are in [`AGENTS.md`](AGENTS.md).
 | `crates/analytics` | ClickHouse client, versioned schema migrations (`events`, `agg_hourly`, `agg_hourly_mv`) |
 | `crates/telemetry` | Unified `tracing` + OpenTelemetry OTLP (traces/metrics/logs) + optional Sentry + pipeline metrics |
 | `crates/api`, `crates/workers` | Control-plane API and background worker service scaffolding (Steps 3–5) |
-| `crates/merchant` | Single release launcher (`merchant serve --role <api\|collector\|event-sink\|workers>`) |
+| `crates/merchant` | Single release binary: `merchant serve` (all roles in one process), `merchant serve --role <api\|collector\|event-sink\|workers>`, and `merchant migrate pg\|ch` |
 | `crates/shoptet`, `crates/shopify`, `crates/web-embed` | Platform connector crates behind `sc-core` traits |
 | `crates/actions` | Typed action registry, policy engine with non-overridable hard limits, append-only change log, undo |
 | `crates/ai` | Provider-agnostic EU AI interface, model routing, per-shop budget guard, graceful degradation |
@@ -53,8 +53,9 @@ make run-all     # starts collector (:8081), event-sink, api (:8080), workers
 make load-test   # sends 10,000 events (5% duplicated) to POST /v1/e
 ```
 
-Each role also runs through the single `merchant` binary: `merchant serve --role <api|collector|event-sink|workers>`
-(see `crates/merchant/README.md`).
+The same stack also runs through the single `merchant` binary. `merchant migrate pg` and `merchant migrate ch` replace
+the two `sc-migrate-*` binaries, `merchant serve` runs every role in one process with one shutdown signal, and
+`merchant serve --role <api|collector|event-sink|workers>` runs a single role (see `crates/merchant/README.md`).
 
 ## Status
 
