@@ -16,6 +16,10 @@ with unit tests, so IVT exclusion, the window boundary and same-product vs. halo
 without a database. Migration `0003_` also extends `agg_hourly` with `requests`, `sdk_errors` and
 `traffic_class` per ADR-0001.
 
+## Billed spend (brief `13c`)
+
+Migration `0006_billing_spend_daily.sql` adds `billing_spend_daily`, a `ReplacingMergeTree(version)` keyed on `(tenant_id, shop_id, campaign_id, billing_day)`. The workers write one row per frozen campaign-day from Postgres: `gross_minor` is the exact `campaign_usage_snapshots.billed_gross_minor`, `credits_minor` is the campaign's late-IVT credits, and `net_spend_minor = max(gross - credits, 0)`. The version is the Postgres `updated_at_ms`, so a late credit supersedes the earlier row. No pro-rata allocation is used anywhere. The `spend_minor`, `cpm_minor`, `cpc_minor`, `cpa_minor` and `roas` metrics read this table through a `LEFT JOIN` against `events FINAL`, so a day that has not closed yet reports `NULL`, never zero. The denominators (viewables, confirmed clicks, orders, revenue) still come from `events`.
+
 ## Parquet disaster-recovery replay (brief `07a`)
 
 `replay.rs` reads the hourly Parquet archive written by `sc-event-sink` and rebuilds ClickHouse `events`. Columns are decoded by name into `sc_core::event::Event`, and the enum columns use the same snake_case names as the `as_str()` helpers. Inserts go in chunks of `--batch-size` rows (default 10,000) with a deduplication token derived from the file's path relative to the archive root, the chunk index and the batch size. `events` is a `ReplacingMergeTree` keyed on `event_id`, so a second replay of the same archive leaves `uniqExact(event_id)` unchanged.

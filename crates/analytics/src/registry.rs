@@ -170,17 +170,29 @@ mod tests {
     }
 
     #[test]
-    fn roas_never_divides_revenue_by_revenue() {
+    fn roas_divides_revenue_by_settled_billed_spend_and_nulls_unsettled_days() {
         let registry = registry().expect("registry");
         let roas = registry.metric("roas").expect("roas");
-        assert_eq!(roas.events_expr.trim(), "0");
+        assert!(roas.events_expr.contains("spend.net_spend_minor"));
+        assert!(roas.events_expr.contains("spend.spend_rows = 0"));
+        assert!(roas.events_expr.contains("Nullable(Float64)"));
         assert!(
-            !roas.events_expr.contains("revenue_minor"),
-            "roas must not fabricate a value from attributed revenue: {}",
-            roas.events_expr
+            !roas.description.contains("Not available"),
+            "roas is computable once billed spend exists: {}",
+            roas.description
         );
-        assert!(roas
-            .description
-            .contains("Not available until ad spend is ingested"));
+    }
+
+    #[test]
+    fn billing_metrics_keep_their_ids_and_read_the_settled_spend_side() {
+        let registry = registry().expect("registry");
+        for id in ["spend_minor", "cpm_minor", "cpc_minor", "cpa_minor", "roas"] {
+            let metric = registry.metric(id).expect(id);
+            assert!(
+                metric.events_expr.contains("spend."),
+                "{id} must read billing_spend_daily, not modelled revenue"
+            );
+            assert!(metric.agg_hourly_expr.is_none(), "{id} is events-only");
+        }
     }
 }
