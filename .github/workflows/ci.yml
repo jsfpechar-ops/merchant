@@ -22,6 +22,17 @@ env:
   CARGO_DENY_SHA256: "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
 
 jobs:
+  deploy-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check deployment script syntax
+        run: bash -n deploy/scripts/preflight.sh deploy/scripts/smoke-live.sh
+
+      - name: Run static deployment preflight
+        run: deploy/scripts/preflight.sh --static-only
+
   rust:
     runs-on: ubuntu-latest
     steps:
