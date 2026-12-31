@@ -85,3 +85,13 @@ pub async fn insert_events_batch(
 
     Ok(events.len())
 }
+
+/// Applies ClickHouse migrations using the configuration from the environment. Shared by
+/// `sc-migrate-ch` and `merchant migrate ch` so both run the same versioned schema steps.
+pub async fn run_migrations_from_env() -> anyhow::Result<()> {
+    let cfg = ClickHouseConfig::from_env();
+    let client = cfg.client();
+    run_migrations(&client, &cfg.database).await?;
+    tracing::info!(database = %cfg.database, "ClickHouse migrations applied successfully");
+    Ok(())
+}

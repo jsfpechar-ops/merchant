@@ -28,6 +28,19 @@ pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
         .context("apply Postgres SQLx migrations")
 }
 
+/// Applies migrations as the owner role. `MIGRATION_DATABASE_URL` carries the owner credentials
+/// (`sc_owner`, BYPASSRLS); `DATABASE_URL` is the local-dev fallback where both roles are one
+/// superuser. The runtime role never migrates, so the API and workers stay schema-neutral.
+pub async fn run_migrations_from_env() -> anyhow::Result<()> {
+    let database_url = std::env::var("MIGRATION_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .context("MIGRATION_DATABASE_URL (or DATABASE_URL) environment variable must be set")?;
+    let pool = connect(&database_url, 4).await?;
+    run_migrations(&pool).await?;
+    tracing::info!("Postgres migrations applied successfully");
+    Ok(())
+}
+
 /// Starts a Postgres transaction with `app.tenant_id` set locally so RLS policies apply.
 pub async fn begin_tenant_tx(
     pool: &PgPool,
