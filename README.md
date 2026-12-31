@@ -18,6 +18,8 @@ The rules for writing code are in [`AGENTS.md`](AGENTS.md).
 | [`docs/PLAN.md`](docs/PLAN.md) | Business plan, gaps, phases, Shoptet/Shopify requirements |
 | [`docs/prompts/`](docs/prompts/README.md) | Ready copy-paste implementation briefs for every build phase (`00` through `10c`) |
 | [`docs/shoptet-review.md`](docs/shoptet-review.md) | Shoptet add-on review readiness: API calls, delivery, page injection, pricing & privacy guarantees |
+| [`docs/launch-checklist.md`](docs/launch-checklist.md) | Go-live runbook: preflight, combined deploy and `separate` rollback, backup drills, live smoke, legal sign-off, pilot, and the Shoptet Marketplace submission |
+| [`deploy/ansible/README.md`](deploy/ansible/README.md) | Host configuration and the application deploy, including the `sc_deploy_mode` topology switch |
 
 ## Layout (Architecture v2 Foundation)
 
@@ -51,6 +53,8 @@ make up          # starts Postgres 17, ClickHouse, NATS JetStream, Grafana LGTM 
 make migrate     # applies Postgres RLS and ClickHouse migrations
 make run-all     # starts collector (:8081), event-sink, api (:8080), workers
 make load-test   # sends 10,000 events (5% duplicated) to POST /v1/e
+make serve       # runs the single merchant binary: every role in one process
+make preflight   # static deployment checks (no cloud credentials)
 ```
 
 The same stack also runs through the single `merchant` binary. `merchant migrate pg` and `merchant migrate ch` replace
@@ -79,3 +83,4 @@ The default v1 production deploy runs **four services** — `api`, `collector`, 
 - **Deferred to Phase 2:** `sc-decision` and Valkey. Set `sc_enable_live_decision: true` in `deploy/ansible/group_vars/all/app.yml` to include them in the Ansible deploy, or run `docker compose --profile phase2 up` locally to add Valkey to the dev stack. The storefront SDK always falls back to the static setup, so their absence never blocks a shopper's visit.
 - **Ansible env allowlists:** each service's env file (`/etc/sc/<service>.env`) is rendered from an explicit key allowlist in `deploy/ansible/group_vars/all/app.yml`. Optional keys that are unset or empty are omitted entirely (never emitted as blank `KEY=` lines). Secret values come from the SOPS-encrypted secrets file via `sc_env_secret` (see `deploy/secrets/example.yaml` for placeholders).
 - **GIVT data lists:** the collector reads datacenter CIDR/ASN and bot-UA lists from `/var/lib/sc/ivt/` (created by the Ansible app role). Drop or cron-refresh production list files there and set `DATACENTER_CIDR_LIST_PATH`, `DATACENTER_ASN_LIST_PATH`, `BOT_UA_LIST_PATH` accordingly.
+- **Deploy topology (`sc_deploy_mode`):** `separate` (default) runs the four per-role containers, each from its own image. `combined` runs one `merchant` container (`merchant serve`) on the same `/var/lib/sc/*` directories and schemas, after `merchant migrate pg` and `merchant migrate ch` schema gates. The per-role images stay published so `separate` is always the rollback target. Combined mode trades per-role isolation for one process, so review the caveats in `deploy/ansible/README.md` before switching. The step-by-step cutover, schema-gate, and rollback procedure is in [`docs/launch-checklist.md`](docs/launch-checklist.md).

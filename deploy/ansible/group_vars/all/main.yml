@@ -51,6 +51,9 @@ sc_env_common:
   COLLECTOR_ADDR: "127.0.0.1:8081"
   API_ADDR: "127.0.0.1:8080"
   DECISION_ADDR: "127.0.0.1:8082"
+  # Event-sink /healthz and /readyz (readyz checks NATS and ClickHouse). Loopback-only, so the probe
+  # never reaches a public or private interface.
+  SINK_HEALTH_ADDR: "127.0.0.1:8083"
   SPOOL_DIR: /var/lib/sc/spool
   ARCHIVE_DIR: /var/lib/sc/archive
   MEDIA_DIR: /var/lib/sc/media

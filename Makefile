@@ -12,7 +12,7 @@ export API_ADDR ?= 127.0.0.1:8080
 export SPOOL_DIR ?= ./data/spool
 export ARCHIVE_DIR ?= ./data/archive
 
-.PHONY: up down migrate test fmt lint deny run-all load-test
+.PHONY: up down migrate test fmt lint deny run-all serve load-test preflight smoke-live
 
 up:
 	$(COMPOSE) up -d --wait
@@ -23,6 +23,14 @@ down:
 migrate:
 	cargo run -p sc-db --bin sc-migrate-pg
 	cargo run -p sc-analytics --bin sc-migrate-ch
+
+# Static deployment checks (no cloud credentials). Also run by CI's deploy-lint job.
+preflight:
+	deploy/scripts/preflight.sh --static-only
+
+# Non-polluting post-deploy checks against the live URLs in the environment (see docs/launch-checklist.md).
+smoke-live:
+	deploy/scripts/smoke-live.sh
 
 # Playwright matrix + Lighthouse budget gate (04g). Needs `cd sdk && npm run build` first.
 e2e:
@@ -48,6 +56,10 @@ run-all:
 	cargo run -p sc-api & \
 	cargo run -p sc-workers & \
 	wait
+
+# Single-binary control plane: every role in one process (the combined production topology).
+serve:
+	cargo run -p merchant -- serve
 
 load-test:
 	cargo run --release -p collector-load -- --url http://$(COLLECTOR_ADDR)/v1/e --events 10000 --batch-size 20 --concurrency 16 --duplicate-rate 0.05

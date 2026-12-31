@@ -1,0 +1,50 @@
+# merchant: single control-plane binary. `merchant serve` runs every role in one process; the per-role
+# images (Dockerfile.collector and friends) stay as the rollback target. Mounts and the env allowlist
+# come from Ansible (`sc_deploy_mode: combined`, see deploy/ansible/README.md).
+
+ARG RUST_VERSION=1.100
+
+FROM rust:${RUST_VERSION}-bookworm AS builder
+WORKDIR /src
+COPY . .
+# rust-toolchain.toml says channel=stable; removing it stops rustup downloading a second toolchain on top of the pinned builder image.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    rm -f rust-toolchain.toml \
+ && cargo build --release --locked --bin merchant \
+ && install -D -m 0755 target/release/merchant /out/usr/local/bin/merchant
+
+FROM debian:bookworm-slim AS runtime
+# Base image is pinned by tag and rebuilt per release; unpinned apt packages take Debian security updates.
+# hadolint ignore=DL3008
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 sc \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin sc \
+ && install -d -o 10001 -g 10001 -m 0750 \
+      /var/lib/sc \
+      /var/lib/sc/spool \
+      /var/lib/sc/archive \
+      /var/lib/sc/media \
+      /var/lib/sc/cdn \
+      /var/lib/sc/exports
+COPY --from=builder /out/usr/local/bin/merchant /usr/local/bin/merchant
+# Listen addresses are defaults for direct container runs. Under the production host-network unit,
+# the env file pins every listener to loopback, which overrides these values.
+ENV APP_ENV=production \
+    API_ADDR=0.0.0.0:8080 \
+    COLLECTOR_ADDR=0.0.0.0:8081 \
+    SINK_HEALTH_ADDR=127.0.0.1:8083 \
+    MEDIA_DIR=/var/lib/sc/media \
+    SPOOL_DIR=/var/lib/sc/spool \
+    ARCHIVE_DIR=/var/lib/sc/archive \
+    CDN_DIR=/var/lib/sc/cdn \
+    EXPORT_DIR=/var/lib/sc/exports
+USER 10001:10001
+WORKDIR /var/lib/sc
+EXPOSE 8080 8081
+HEALTHCHECK --interval=15s --timeout=3s --start-period=15s --retries=3 \
+  CMD ["sh", "-c", "curl -fsS -o /dev/null http://127.0.0.1:8080/healthz && curl -fsS -o /dev/null http://127.0.0.1:8081/healthz"]
+ENTRYPOINT ["/usr/local/bin/merchant"]
+CMD ["serve"]

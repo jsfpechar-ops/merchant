@@ -1,4 +1,20 @@
 ---
+- name: Assert a supported application deploy mode
+  ansible.builtin.assert:
+    that:
+      - sc_deploy_mode in ['separate', 'combined']
+    fail_msg: "sc_deploy_mode must be 'separate' or 'combined', got '{{ sc_deploy_mode }}'"
+  run_once: true
+
+- name: Assert the combined env allowlist excludes migration and decision credentials
+  ansible.builtin.assert:
+    that:
+      - "'MIGRATION_DATABASE_URL' not in sc_combined_service.env"
+      - "'VALKEY_URL' not in sc_combined_service.env"
+      - (sc_combined_service.env | difference(sc_services.collector.env + sc_services['event-sink'].env + sc_services.api.env + sc_services.workers.env)) | length == 0
+    fail_msg: "sc_combined_service.env must exclude MIGRATION_DATABASE_URL and VALKEY_URL and may only name keys that a collector, event-sink, api or workers role reads"
+  run_once: true
+
 - name: Install Docker and tooling for the application tier
   ansible.builtin.apt:
     name:
@@ -73,10 +89,11 @@
   loop_control:
     label: "{{ item.file }}"
 
-# P0-03 ClickHouse schema gate. Runs once, after the GHCR login and directory creation but before
-# any service env file, unit, or restart is touched, so a failed or missing migration stops the
-# release before the new app images go live. The migration image is built from the same commit as
-# the app images and pinned by the digest CI supplies, so schema and code can never drift apart.
+# Schema gates (P0-03 ClickHouse, Postgres owner role for combined mode). They run once, after the
+# GHCR login and directory creation but before any service env file, unit, or restart is touched, so
+# a failed or missing migration stops the release before the new app images go live. Each migration
+# runs from the image built from the same commit as the app images and pinned by the digest CI
+# supplies, so schema and code can never drift apart.
 
 - name: Ensure the commit-matched migrate-ch image digest was supplied for the schema gate
   ansible.builtin.assert:
@@ -84,6 +101,28 @@
       - sc_image_digests['migrate-ch'] is defined
     fail_msg: "sc_image_digests['migrate-ch'] is missing; the release must build and supply the commit-matched sc-migrate-ch image digest before the app tier rolls out"
   run_once: true
+  when: sc_deploy_mode == 'separate'
+
+- name: Ensure the commit-matched merchant image digest was supplied for the combined schema gates
+  ansible.builtin.assert:
+    that:
+      - sc_image_digests['merchant'] is defined
+    fail_msg: "sc_image_digests['merchant'] is missing; sc_deploy_mode is combined, so the release must build and supply the commit-matched merchant image digest before the app tier rolls out"
+  run_once: true
+  when: sc_deploy_mode == 'combined'
+
+- name: Store the Postgres owner credential for the migrate-pg gate readable only by root
+  ansible.builtin.copy:
+    dest: /etc/sc/postgres-migrate.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      MIGRATION_DATABASE_URL={{ sc_connections.MIGRATION_DATABASE_URL }}
+      OTEL_ENABLED=false
+  no_log: true
+  run_once: true
+  when: sc_deploy_mode == 'combined'
 
 - name: Store the ClickHouse migration credential readable only by root
   ansible.builtin.copy:
@@ -114,13 +153,32 @@
   no_log: true
   run_once: true
 
-- name: Apply commit-matched ClickHouse migrations before any app image switch
+- name: Apply commit-matched Postgres migrations before any app image switch (combined)
+  ansible.builtin.command: >
+    /usr/bin/docker run --rm --network host
+    --env-file /etc/sc/postgres-migrate.env
+    {{ sc_image_prefix }}/{{ sc_combined_service.image }}@{{ sc_image_digests[sc_combined_service.image] }} migrate pg
+  run_once: true
+  changed_when: false
+  when: sc_deploy_mode == 'combined'
+
+- name: Apply commit-matched ClickHouse migrations before any app image switch (combined)
+  ansible.builtin.command: >
+    /usr/bin/docker run --rm --network host
+    --env-file /etc/sc/clickhouse-migrate.env
+    {{ sc_image_prefix }}/{{ sc_combined_service.image }}@{{ sc_image_digests[sc_combined_service.image] }} migrate ch
+  run_once: true
+  changed_when: false
+  when: sc_deploy_mode == 'combined'
+
+- name: Apply commit-matched ClickHouse migrations before any app image switch (separate)
   ansible.builtin.command: >
     /usr/bin/docker run --rm --network host
     --env-file /etc/sc/clickhouse-migrate.env
     {{ sc_image_prefix }}/migrate-ch@{{ sc_image_digests['migrate-ch'] }}
   run_once: true
   changed_when: false
+  when: sc_deploy_mode == 'separate'
 
 - name: Verify events, agg_hourly and the agg_hourly_mv materialized view before promotion
   ansible.builtin.shell: |
@@ -152,7 +210,9 @@
   loop: "{{ sc_services | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
-  when: item.key != 'decision' or (sc_enable_live_decision | bool)
+  when: >-
+    (item.key == 'decision' and (sc_enable_live_decision | bool))
+    or (item.key != 'decision' and sc_deploy_mode == 'separate')
   no_log: true
   notify: Restart sc services
 
@@ -166,7 +226,32 @@
   loop: "{{ sc_services | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
-  when: item.key != 'decision' or (sc_enable_live_decision | bool)
+  when: >-
+    (item.key == 'decision' and (sc_enable_live_decision | bool))
+    or (item.key != 'decision' and sc_deploy_mode == 'separate')
+  notify:
+    - Reload systemd
+    - Restart sc services
+
+- name: Render the combined merchant environment file with only the allowlisted keys
+  ansible.builtin.template:
+    src: sc-merchant.env.j2
+    dest: /etc/sc/merchant.env
+    owner: root
+    group: sc
+    mode: "0640"
+  when: sc_deploy_mode == 'combined'
+  no_log: true
+  notify: Restart sc services
+
+- name: Install the combined merchant systemd unit, pinned by image digest
+  ansible.builtin.template:
+    src: sc-merchant.service.j2
+    dest: /etc/systemd/system/sc-merchant.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: sc_deploy_mode == 'combined'
   notify:
     - Reload systemd
     - Restart sc services
@@ -297,10 +382,50 @@
     executable: /bin/bash
   changed_when: false
 
+# Topology cutover. Runs after every render has succeeded, so a template or preflight failure leaves
+# the running topology untouched. The other topology is stopped and disabled before anything starts,
+# because both topologies bind 8080, 8081 and 8083 under host networking.
+
+- name: Check which per-role units exist before a combined cutover
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/sc-{{ item }}.service"
+  loop:
+    - collector
+    - event-sink
+    - api
+    - workers
+  register: sc_legacy_unit_stat
+  when: sc_deploy_mode == 'combined'
+
+- name: Stop and disable the per-role units before sc-merchant starts
+  ansible.builtin.systemd:
+    name: "sc-{{ item.item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ sc_legacy_unit_stat.results | default([]) }}"
+  when:
+    - sc_deploy_mode == 'combined'
+    - item.stat.exists
+
+- name: Check whether the combined unit exists before a separate rollback
+  ansible.builtin.stat:
+    path: /etc/systemd/system/sc-merchant.service
+  register: sc_merchant_unit_stat
+  when: sc_deploy_mode == 'separate'
+
+- name: Stop and disable sc-merchant before the per-role units start
+  ansible.builtin.systemd:
+    name: sc-merchant
+    state: stopped
+    enabled: false
+  when:
+    - sc_deploy_mode == 'separate'
+    - sc_merchant_unit_stat.stat.exists
+
 - name: Start the application services
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
     state: started
     daemon_reload: true
-  loop: "{{ ['cloudflared'] + (['sc-valkey'] if (sc_enable_live_decision | bool) else []) + (sc_services.keys() | map('regex_replace', '^', 'sc-') | list | reject('equalto', 'sc-decision') | list if not (sc_enable_live_decision | bool) else sc_services.keys() | map('regex_replace', '^', 'sc-') | list) }}"
+  loop: "{{ ['cloudflared'] + (['sc-valkey', 'sc-decision'] if (sc_enable_live_decision | bool) else []) + (['sc-merchant'] if sc_deploy_mode == 'combined' else ['sc-collector', 'sc-event-sink', 'sc-api', 'sc-workers']) }}"

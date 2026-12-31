@@ -19,6 +19,10 @@ sc_clickhouse_user: sc_app
 # Set to true only when deploying the Phase 2 live-decision topology.
 sc_enable_live_decision: false
 
+# "separate" runs the four per-role containers (default / rollback target); "combined" runs the single
+# merchant container (merchant serve) on the same persistent /var/lib/sc/* directories and schemas.
+sc_deploy_mode: separate
+
 sc_connections:
   DATABASE_URL: "postgres://{{ sc_postgres_user }}:{{ pg_app_password }}@{{ postgres_primary_ip }}:5432/merchant"
   MIGRATION_DATABASE_URL: "postgres://{{ sc_postgres_owner_user }}:{{ pg_owner_password }}@{{ postgres_primary_ip }}:5432/merchant"
@@ -208,3 +212,103 @@ sc_services:
       - DECISION_ADDR
       - VALKEY_URL
       - VALKEY_TIMEOUT_MS
+
+# Single-container topology for sc_deploy_mode: combined. The env list is the explicit sorted union of
+# the runtime keys of collector, event-sink, api and workers above. It must never gain
+# MIGRATION_DATABASE_URL (owner credential, used only by the migrate-pg gate), VALKEY_URL (decision
+# store) or any ClickHouse migration credential. The roles and their mounts share one container, so
+# every role-only secret is visible to every role in combined mode; see deploy/ansible/README.md.
+sc_combined_service:
+  image: merchant
+  mounts:
+    - /var/lib/sc/spool:/var/lib/sc/spool
+    - /var/lib/sc/archive:/var/lib/sc/archive
+    - /var/lib/sc/media:/var/lib/sc/media
+    - /var/lib/sc/cdn:/var/lib/sc/cdn
+    - "{{ sc_exports_dir }}:{{ sc_exports_dir }}:rw"
+    - "{{ sc_ivt_dir }}:{{ sc_ivt_dir }}:ro"
+  env:
+    - ADVISOR_MODEL
+    - AI_API_KEY
+    - AI_BASE_URL
+    - ALLOW_EMBEDDED_IVT_LISTS
+    - API_ADDR
+    - APP_ENV
+    - ARCHIVE_DIR
+    - ARCHIVE_PRUNE_ENABLED
+    - ATTRIBUTION_INTERVAL_SECS
+    - AUTOPILOT_ANOMALY_INTERVAL_SECS
+    - AUTOPILOT_FATIGUE_INTERVAL_SECS
+    - AUTOPILOT_HOLDOUT_INTERVAL_SECS
+    - AUTOPILOT_PRIOR_CTR_BP
+    - BILLING_INTERVAL_SECS
+    - BOT_UA_LIST_PATH
+    - CATALOG_DRIFT_INTERVAL_SECS
+    - CDN_BASE_URL
+    - CDN_DIR
+    - CDN_PUBLIC_BASE_URL
+    - CLICKHOUSE_DATABASE
+    - CLICKHOUSE_PASSWORD
+    - CLICKHOUSE_URL
+    - CLICKHOUSE_USER
+    - CLOUDFLARE_API_TOKEN
+    - CLOUDFLARE_PURGE_TAGS
+    - CLOUDFLARE_ZONE_ID
+    - COLLECTOR_ADDR
+    - COLLECTOR_PUBLIC_URL
+    - COLLECTOR_TRUST_PROXY_HEADERS
+    - DATABASE_URL
+    - DATACENTER_ASN_LIST_PATH
+    - DATACENTER_CIDR_LIST_PATH
+    - DB_MAX_CONNECTIONS
+    - EXPORT_DIR
+    - MAIL_FROM
+    - MCP_ALLOWED_HOSTS
+    - MCP_ISSUER
+    - MCP_RESOURCE_METADATA
+    - MCP_TOKENS_JSON
+    - MEDIA_DIR
+    - NATS_EVENTS_STREAM
+    - NATS_URL
+    - OTEL_ENABLED
+    - OTEL_EXPORTER_OTLP_ENDPOINT
+    - OUTBOX_INTERVAL_SECS
+    - PACING_INTERVAL_SECS
+    - PUBLIC_BASE_URL
+    - R2_ACCESS_KEY_ID
+    - R2_ACCOUNT_ID
+    - R2_BUCKET
+    - R2_JURISDICTION
+    - R2_SECRET_ACCESS_KEY
+    - RESEND_API_KEY
+    - RUST_LOG
+    - SCHEDULED_REPORT_INTERVAL_SECS
+    - SENTRY_DSN
+    - SHOPIFY_API_KEY
+    - SHOPIFY_API_SECRET
+    - SHOPIFY_API_VERSION
+    - SHOPIFY_REDIRECT_URI
+    - SHOPTET_API_BASE_URL
+    - SHOPTET_CDN_LOADER_URL
+    - SHOPTET_CLIENT_ID
+    - SHOPTET_CLIENT_SECRET
+    - SHOPTET_OAUTH_BASE_URL
+    - SHOPTET_REDIRECT_URI
+    - SHOPTET_TEMPLATE_INCLUDE_AUTH_HEADER
+    - SHOPTET_TEMPLATE_INCLUDE_URL
+    - SINK_BATCH_SIZE
+    - SINK_CONSUMER_NAME
+    - SINK_FLUSH_INTERVAL_MS
+    - SINK_HEALTH_ADDR
+    - SIVT_NIGHTLY_DELAY_SECS
+    - SIVT_NIGHTLY_INTERVAL_SECS
+    - SIVT_STREAM_INTERVAL_SECS
+    - SLOT_HEALTH_INTERVAL_SECS
+    - SPOOL_DIR
+    - STRIPE_PRICE_ID_PRO
+    - STRIPE_SECRET_KEY
+    - STRIPE_WEBHOOK_SECRET
+    - TOKEN_ENCRYPTION_KEY
+    - WEEKLY_REPORT_INTERVAL_SECS
+    - WORKER_DB_MAX_CONNECTIONS
+    - WORKER_EVENTS_STREAM
