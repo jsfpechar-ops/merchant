@@ -6,6 +6,7 @@ pub mod connectors;
 pub mod creatives;
 pub mod dashboard;
 pub mod embed;
+pub mod first_banner;
 pub mod health;
 pub mod invoices;
 pub mod llms;

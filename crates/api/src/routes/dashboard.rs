@@ -30,7 +30,7 @@ pub struct PlacementsQuery {
 const PLATFORMS: [&str; 3] = ["shoptet", "shopify", "web_embed"];
 const PRICING_MODELS: [&str; 4] = ["flat", "cpm", "cpc", "cpa"];
 const CAMPAIGN_KINDS: [&str; 2] = ["house", "sponsor"];
-const PLACEMENT_FORMATS: [&str; 10] = [
+pub(crate) const PLACEMENT_FORMATS: [&str; 10] = [
     "hero_carousel",
     "strip",
     "in_grid_sponsored",

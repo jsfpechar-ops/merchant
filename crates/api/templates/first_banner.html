@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}First paid banner &middot; merchant{% endblock %}
+{% block content %}
+<h1>First paid banner</h1>
+<p class="hint">One guided, resumable draft: a banner image, a sponsor, and a fixed-price flight. Your progress is saved, so you can come back and finish it.</p>
+
+{% if saved %}<p class="badge ok" role="status">Draft saved. Publishing is the next step.</p>{% endif %}
+
+{% if !errors.is_empty() %}
+<div class="error" role="alert">
+  <p><strong>Fix these before the banner is ready:</strong></p>
+  <ul>{% for error in errors %}<li><a href="#f-{{ error.field }}">{{ error.message }}</a></li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if !has_shop %}
+<div class="card">
+  <p>Connect a shop first. The first banner is attached to a shop's storefront.</p>
+</div>
+{% else %}
+
+<form method="get" action="/first-banner" class="card">
+  <div class="grid">
+    <div><label for="shop_switch">Shop</label>
+      <select id="shop_switch" name="shop_id">
+        {% for shop in shop_options %}<option value="{{ shop.id }}"{% if shop.selected %} selected{% endif %}>{{ shop.label }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+  <input type="hidden" name="draft_key" value="{{ draft_key }}">
+  <p class="actions"><button class="secondary" type="submit">Switch shop</button></p>
+</form>
+
+<form method="post" action="/first-banner" enctype="multipart/form-data" id="first-banner-form">
+  <input type="hidden" name="shop_id" value="{{ shop_id }}">
+  <input type="hidden" name="draft_key" value="{{ draft_key }}">
+
+  <div class="card">
+    <h2>Sponsor and campaign</h2>
+    <div class="grid">
+      <div><label for="f-campaign_name">Campaign name</label>
+        <input id="f-campaign_name" name="campaign_name" value="{{ campaign_name }}">
+      </div>
+      <div><label for="f-sponsor_id">Existing sponsor</label>
+        <select id="f-sponsor_id" name="sponsor_id">
+          <option value="">New sponsor (type the name below)</option>
+          {% for sponsor in sponsors %}<option value="{{ sponsor.value }}"{% if sponsor.selected %} selected{% endif %}>{{ sponsor.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="f-sponsor_name">Sponsor name</label>
+        <input id="f-sponsor_name" name="sponsor_name" value="{{ sponsor_name }}">
+      </div>
+    </div>
+    <p class="hint">Picking an existing sponsor uses that sponsor and ignores the name box. A new sponsor name must match the advertiser and payer you intend to show.</p>
+  </div>
+
+  <div class="card">
+    <h2>Schedule and price</h2>
+    <div class="grid">
+      <div><label for="f-flight_start_local">Start ({{ time_zone }} time)</label>
+        <input id="f-flight_start_local" name="flight_start_local" type="datetime-local" value="{{ flight_start_local }}">
+      </div>
+      <div><label for="f-flight_end_local">End ({{ time_zone }} time)</label>
+        <input id="f-flight_end_local" name="flight_end_local" type="datetime-local" value="{{ flight_end_local }}">
+      </div>
+      <div><label for="f-cpm_display">Fixed CPM ({{ currency }} per 1,000 views)</label>
+        <input id="f-cpm_display" name="cpm_display" inputmode="decimal" value="{{ cpm_display }}">
+      </div>
+      <div><label for="f-budget_display">Spend cap ({{ currency }})</label>
+        <input id="f-budget_display" name="budget_display" inputmode="decimal" value="{{ budget_display }}">
+      </div>
+    </div>
+    {% if !confirmed_window.is_empty() %}<p class="hint">Confirmed flight: {{ confirmed_window }}</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Banner</h2>
+    <div class="grid">
+      <div><label for="f-image">Banner image (PNG, JPEG or WebP; 600&ndash;8000 px per side, max 5 MB)</label>
+        <input id="f-image" name="image" type="file" accept="image/png,image/jpeg,image/webp">
+      </div>
+      <div><label for="f-href">Destination (https:// link)</label>
+        <input id="f-href" name="href" value="{{ href }}" placeholder="https://">
+      </div>
+      <div><label for="f-alt_text">Alt text (required)</label>
+        <input id="f-alt_text" name="alt_text" value="{{ alt_text }}">
+      </div>
+    </div>
+    <p class="hint">Leave the image empty to keep the image already saved in this draft. Only <code>https:</code> links are accepted.</p>
+
+    <div class="preview studio-preview">
+      <figure class="desktop">
+        <div class="frame-box ratio-21x9">
+          {% if has_preview %}<img src="{{ desktop_url }}" alt="Desktop 21:9 preview of this banner">{% else %}<span class="hint">Desktop 21:9 preview appears after the image is saved</span>{% endif %}
+        </div>
+        <figcaption class="hint">Desktop 21:9</figcaption>
+      </figure>
+      <figure class="tablet">
+        <div class="frame-box ratio-16x9">
+          {% if has_preview %}<img src="{{ tablet_url }}" alt="Tablet 16:9 preview of this banner">{% else %}<span class="hint">Tablet 16:9</span>{% endif %}
+        </div>
+        <figcaption class="hint">Tablet 16:9</figcaption>
+      </figure>
+      <figure class="mobile">
+        <div class="frame-box ratio-4x5">
+          {% if has_preview %}<img src="{{ mobile_url }}" alt="Mobile 4:5 preview of this banner">{% else %}<span class="hint">Mobile 4:5</span>{% endif %}
+        </div>
+        <figcaption class="hint">Mobile 4:5</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <details class="card" {% if advanced_override %}open{% endif %}>
+    <summary>Advanced placement and crop options</summary>
+    <label><input type="checkbox" name="advanced_override" value="1"{% if advanced_override %} checked{% endif %}> I want to change the placement or the crop focal point</label>
+    <div class="grid">
+      <div><label for="f-placement_preset">Placement format</label>
+        <select id="f-placement_preset" name="placement_preset">
+          {% for preset in presets %}<option value="{{ preset.value }}"{% if preset.selected %} selected{% endif %}>{{ preset.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="f-placement_id">Existing placement</label>
+        <select id="f-placement_id" name="placement_id">
+          <option value="">Guided placement (recommended)</option>
+          {% for placement in placements %}<option value="{{ placement.value }}"{% if placement.selected %} selected{% endif %}>{{ placement.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="f-focal_x">Focal point X (0&ndash;1)</label>
+        <input id="f-focal_x" name="focal_x" type="number" min="0" max="1" step="any" value="{{ focal_x }}">
+      </div>
+      <div><label for="f-focal_y">Focal point Y (0&ndash;1)</label>
+        <input id="f-focal_y" name="focal_y" type="number" min="0" max="1" step="any" value="{{ focal_y }}">
+      </div>
+    </div>
+    <p class="hint">Changing these needs the checkbox above. A new focal point also needs the banner image uploaded again.</p>
+  </details>
+
+  {% if status == "ready_to_publish" %}
+  <p class="badge ok">Ready to publish</p>
+  {% else if status == "draft" %}
+  <p class="badge warn">Draft: finish the highlighted fields to make it ready</p>
+  {% endif %}
+
+  {% if can_write %}
+  <p class="actions"><button type="submit">Save draft</button></p>
+  {% else %}
+  <p class="hint">Your role can view this draft but cannot change it.</p>
+  {% endif %}
+</form>
+{% endif %}
+{% endblock %}

@@ -337,6 +337,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/creatives", get(routes::creatives::page))
         .route(
+            "/first-banner",
+            get(routes::first_banner::page)
+                .post(routes::first_banner::save)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    routes::creatives::UPLOAD_BODY_LIMIT,
+                )),
+        )
+        .route(
             "/media/upload",
             post(routes::creatives::upload).layer(axum::extract::DefaultBodyLimit::max(
                 routes::creatives::UPLOAD_BODY_LIMIT,

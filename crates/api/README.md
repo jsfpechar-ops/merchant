@@ -16,6 +16,7 @@ and streamed CSV/XLSX exports over the `sc-db` repositories and the `sc-analytic
 | `GET`/`POST` | `/campaigns`, `/campaigns/{id}/transition` | Campaigns with Equativ guardrails, DSA sponsor disclosure, and links to an existing sponsor of the same shop |
 | `GET`/`POST` | `/campaigns/{id}/line-items` | Line items (tier 1–4, targeting) |
 | `GET`/`POST` | `/creatives`, `/media/upload`, `/media/{hash}` | Banner builder with magic-byte checked images |
+| `GET`/`POST` | `/first-banner` | Guided first paid banner: one resumable draft per shop (`draft_key`), saved in place so a resubmit never duplicates rows; 422 with field errors, no rows written on invalid input |
 | `GET`/`POST` | `/publishes`, `/shops/{id}/publish`, `/publishes/{id}/rollback` | Publish history, requests and rollback |
 | `GET` | `/reports/{report}` | Any of the six standard reports |
 | `GET` | `/api/v1/reports/{report}` | Same report as JSON |

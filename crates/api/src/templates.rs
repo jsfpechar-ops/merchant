@@ -307,6 +307,65 @@ pub struct BannerBuilderTemplate {
     pub uploaded_mobile: String,
 }
 
+/// One field-level validation or upload message. `field` is the form control's `name`, so the
+/// summary links to the control and the template can say which input needs attention.
+#[derive(Debug, Clone)]
+pub struct FieldError {
+    pub field: String,
+    pub message: String,
+}
+
+/// One `<option>` of a first-banner select: a placement format or an existing placement.
+#[derive(Debug, Clone)]
+pub struct PlacementOption {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// One sponsor of the selected shop. `selected` is only ever set from a sponsor the form posted.
+#[derive(Debug, Clone)]
+pub struct SponsorChoice {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Template)]
+#[template(path = "first_banner.html")]
+pub struct FirstBannerTemplate {
+    pub nav: Nav,
+    pub has_shop: bool,
+    pub shop_options: Vec<ShopOption>,
+    pub shop_id: String,
+    pub draft_key: String,
+    pub saved: bool,
+    pub status: String,
+    pub errors: Vec<FieldError>,
+    pub presets: Vec<PlacementOption>,
+    pub placements: Vec<PlacementOption>,
+    pub sponsors: Vec<SponsorChoice>,
+    pub advanced_override: bool,
+    pub focal_x: String,
+    pub focal_y: String,
+    pub sponsor_name: String,
+    pub campaign_name: String,
+    pub flight_start_local: String,
+    pub flight_end_local: String,
+    pub time_zone: String,
+    pub currency: String,
+    pub confirmed_window: String,
+    pub cpm_display: String,
+    pub budget_display: String,
+    pub href: String,
+    pub alt_text: String,
+    pub has_preview: bool,
+    pub desktop_url: String,
+    pub tablet_url: String,
+    pub mobile_url: String,
+    pub can_write: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct MetricOption {
     pub id: String,
