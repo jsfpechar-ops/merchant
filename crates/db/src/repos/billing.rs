@@ -7,6 +7,7 @@ use anyhow::Context;
 use chrono::{DateTime, NaiveDate, Utc};
 use sc_core::TenantId;
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct CloseSponsorDayInput {
@@ -35,6 +36,49 @@ pub struct UsageSnapshotRow {
     /// When the day was frozen. A SIVT label created after this instant is a *late* finding, and
     /// the only legal correction for it is an append-only credit (`05d`).
     pub frozen_at: DateTime<Utc>,
+}
+
+/// One campaign's frozen day. Immutable like `usage_snapshots`; `billed_gross_minor` is the part of
+/// `verified_gross_minor` that counted against the campaign's own `budget_minor`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CampaignUsageSnapshotRow {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub shop_id: i64,
+    pub sponsor_id: i64,
+    pub campaign_id: i64,
+    pub billing_day: NaiveDate,
+    pub valid_renders: i64,
+    pub valid_viewables: i64,
+    pub confirmed_clicks: i64,
+    pub verified_gross_minor: i64,
+    pub billed_gross_minor: i64,
+    pub currency: String,
+    pub frozen_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CampaignDayCloseInput {
+    pub campaign_id: i64,
+    pub valid_renders: i64,
+    pub valid_viewables: i64,
+    pub confirmed_clicks: i64,
+    pub verified_gross_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CloseSponsorDayWithCampaignsInput {
+    pub shop_id: i64,
+    pub sponsor_id: i64,
+    pub billing_day: NaiveDate,
+    pub currency: String,
+    pub campaigns: Vec<CampaignDayCloseInput>,
+    /// Unpriced counts attributed to campaigns no longer in `sc_billing_close_targets()`.
+    /// Recorded in the sponsor-day `usage_snapshots` rollup for auditability; never priced.
+    pub unpriced_renders: i64,
+    pub unpriced_viewables: i64,
+    pub unpriced_clicks: i64,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -75,13 +119,17 @@ pub async fn load_billing_close_targets(pool: &PgPool) -> anyhow::Result<Vec<Bil
     .context("load billing close targets")
 }
 
-fn reference_for(input: &CloseSponsorDayInput) -> String {
+fn usage_reference(shop_id: i64, sponsor_id: i64, billing_day: NaiveDate) -> String {
     format!(
         "usage:{}-{}-{}",
-        input.shop_id,
-        input.sponsor_id,
-        input.billing_day.format("%Y-%m-%d")
+        shop_id,
+        sponsor_id,
+        billing_day.format("%Y-%m-%d")
     )
+}
+
+fn reference_for(input: &CloseSponsorDayInput) -> String {
+    usage_reference(input.shop_id, input.sponsor_id, input.billing_day)
 }
 
 /// Atomically freezes a daily `usage_snapshots` row (`ON CONFLICT DO NOTHING`, so a re-run can
@@ -157,6 +205,307 @@ pub async fn freeze_daily_usage_snapshot(
 
     tx.commit().await.context("commit billing close")?;
     Ok(true)
+}
+
+fn normalize_currency(raw: &str) -> anyhow::Result<String> {
+    let currency = raw.trim().to_uppercase();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        anyhow::bail!("currency must be a 3-letter ISO-4217 code");
+    }
+    Ok(currency)
+}
+
+/// Rejects malformed per-campaign closes before any row is locked, and returns the sponsor-day
+/// currency every campaign must share.
+fn validate_sponsor_day_close(input: &CloseSponsorDayWithCampaignsInput) -> anyhow::Result<String> {
+    let currency = normalize_currency(&input.currency)?;
+    if input.unpriced_renders < 0 || input.unpriced_viewables < 0 || input.unpriced_clicks < 0 {
+        anyhow::bail!("unpriced usage counters cannot be negative");
+    }
+    let mut seen = HashSet::with_capacity(input.campaigns.len());
+    for campaign in &input.campaigns {
+        if !seen.insert(campaign.campaign_id) {
+            anyhow::bail!(
+                "campaign {} appears twice in one sponsor-day close",
+                campaign.campaign_id
+            );
+        }
+        if campaign.valid_renders < 0
+            || campaign.valid_viewables < 0
+            || campaign.confirmed_clicks < 0
+            || campaign.verified_gross_minor < 0
+        {
+            anyhow::bail!(
+                "campaign {} counters and verified gross cannot be negative",
+                campaign.campaign_id
+            );
+        }
+        if normalize_currency(&campaign.currency)? != currency {
+            anyhow::bail!(
+                "campaign {} is priced in a different currency than its sponsor-day",
+                campaign.campaign_id
+            );
+        }
+    }
+    Ok(currency)
+}
+
+/// Freezes one sponsor-day with per-campaign detail, capping every campaign at its own budget.
+///
+/// All campaigns of `(tenant, shop, sponsor)` are locked in ID order before anything is read, so
+/// concurrent closes that draw on the same caps serialize instead of both reading the same prior
+/// billed total. A sponsor-day that already has a `usage_snapshots` row (including legacy days with
+/// no campaign detail) is left untouched and reported as `Ok(false)`.
+///
+/// Returns `Ok(true)` when this call froze the day, `Ok(false)` when it was already closed.
+pub async fn freeze_sponsor_day_with_campaigns(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    input: &CloseSponsorDayWithCampaignsInput,
+) -> anyhow::Result<bool> {
+    let currency = validate_sponsor_day_close(input)?;
+    let mut campaigns: Vec<&CampaignDayCloseInput> = input.campaigns.iter().collect();
+    campaigns.sort_by_key(|campaign| campaign.campaign_id);
+
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+
+    let locked: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT id, budget_minor, TRIM(currency) AS currency \
+         FROM campaigns \
+         WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 \
+         ORDER BY id \
+         FOR UPDATE",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(input.shop_id)
+    .bind(input.sponsor_id)
+    .fetch_all(&mut *tx)
+    .await
+    .context("lock the sponsor's campaigns for the day close")?;
+    let contracts: HashMap<i64, (i64, String)> = locked
+        .into_iter()
+        .map(|(id, budget_minor, currency)| (id, (budget_minor, currency)))
+        .collect();
+
+    let already_frozen: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM usage_snapshots \
+         WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 AND billing_day = $4",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(input.shop_id)
+    .bind(input.sponsor_id)
+    .bind(input.billing_day)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("check for an existing sponsor-day snapshot")?;
+    if already_frozen.is_some() {
+        tx.commit()
+            .await
+            .context("commit idempotent sponsor-day close")?;
+        return Ok(false);
+    }
+
+    let prior_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT campaign_id, COALESCE(SUM(billed_gross_minor), 0)::BIGINT \
+         FROM campaign_usage_snapshots \
+         WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 \
+         GROUP BY campaign_id",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(input.shop_id)
+    .bind(input.sponsor_id)
+    .fetch_all(&mut *tx)
+    .await
+    .context("sum prior billed spend per campaign")?;
+    let prior_billed: HashMap<i64, i64> = prior_rows.into_iter().collect();
+
+    let mut renders_total = input.unpriced_renders;
+    let mut viewables_total = input.unpriced_viewables;
+    let mut clicks_total = input.unpriced_clicks;
+    let mut spend_total: i64 = 0;
+
+    for campaign in campaigns {
+        let (budget_minor, persisted_currency) =
+            contracts.get(&campaign.campaign_id).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "campaign {} is not a campaign of this sponsor on this shop",
+                    campaign.campaign_id
+                )
+            })?;
+        if !persisted_currency.eq_ignore_ascii_case(campaign.currency.trim()) {
+            anyhow::bail!(
+                "campaign {} changed currency since its close input was built",
+                campaign.campaign_id
+            );
+        }
+        let contract_currency = persisted_currency.to_uppercase();
+        if contract_currency != currency {
+            anyhow::bail!(
+                "campaign {} is priced in {contract_currency}, not the sponsor-day currency {currency}",
+                campaign.campaign_id
+            );
+        }
+
+        let prior_billed_minor = prior_billed
+            .get(&campaign.campaign_id)
+            .copied()
+            .unwrap_or(0);
+        let billed_gross_minor = clamp_day_spend(
+            campaign.verified_gross_minor,
+            *budget_minor,
+            prior_billed_minor,
+        );
+
+        let inserted = sqlx::query(
+            "INSERT INTO campaign_usage_snapshots \
+             (tenant_id, shop_id, sponsor_id, campaign_id, billing_day, valid_renders, \
+              valid_viewables, confirmed_clicks, verified_gross_minor, billed_gross_minor, currency) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             ON CONFLICT (tenant_id, shop_id, campaign_id, billing_day) DO NOTHING",
+        )
+        .bind(tenant_id.as_i64())
+        .bind(input.shop_id)
+        .bind(input.sponsor_id)
+        .bind(campaign.campaign_id)
+        .bind(input.billing_day)
+        .bind(campaign.valid_renders)
+        .bind(campaign.valid_viewables)
+        .bind(campaign.confirmed_clicks)
+        .bind(campaign.verified_gross_minor)
+        .bind(billed_gross_minor)
+        .bind(&contract_currency)
+        .execute(&mut *tx)
+        .await
+        .context("freeze campaign usage snapshot")?;
+        if inserted.rows_affected() != 1 {
+            anyhow::bail!(
+                "campaign {} already has a frozen campaign day for {}",
+                campaign.campaign_id,
+                input.billing_day
+            );
+        }
+
+        renders_total = renders_total
+            .checked_add(campaign.valid_renders)
+            .context("sponsor-day renders overflow i64")?;
+        viewables_total = viewables_total
+            .checked_add(campaign.valid_viewables)
+            .context("sponsor-day viewables overflow i64")?;
+        clicks_total = clicks_total
+            .checked_add(campaign.confirmed_clicks)
+            .context("sponsor-day clicks overflow i64")?;
+        spend_total = spend_total
+            .checked_add(billed_gross_minor)
+            .context("sponsor-day spend overflows i64 minor units")?;
+    }
+
+    let snapshot_id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO usage_snapshots \
+         (tenant_id, shop_id, sponsor_id, billing_day, valid_renders, valid_viewables, \
+          confirmed_clicks, spend_minor, currency) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         ON CONFLICT (shop_id, sponsor_id, billing_day) DO NOTHING \
+         RETURNING id",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(input.shop_id)
+    .bind(input.sponsor_id)
+    .bind(input.billing_day)
+    .bind(renders_total)
+    .bind(viewables_total)
+    .bind(clicks_total)
+    .bind(spend_total)
+    .bind(&currency)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("freeze sponsor-day usage snapshot")?;
+    let Some(snapshot_id) = snapshot_id else {
+        anyhow::bail!("sponsor-day snapshot appeared while its campaigns were locked");
+    };
+
+    if spend_total > 0 {
+        sqlx::query(
+            "INSERT INTO billing_ledger \
+             (tenant_id, shop_id, sponsor_id, entry_type, amount_minor, currency, reference_id, note) \
+             VALUES ($1, $2, $3, 'charge', $4, $5, $6, $7)",
+        )
+        .bind(tenant_id.as_i64())
+        .bind(input.shop_id)
+        .bind(input.sponsor_id)
+        .bind(spend_total)
+        .bind(&currency)
+        .bind(usage_reference(
+            input.shop_id,
+            input.sponsor_id,
+            input.billing_day,
+        ))
+        .bind(format!("usage snapshot {snapshot_id}"))
+        .execute(&mut *tx)
+        .await
+        .context("append billing ledger charge")?;
+    }
+
+    tx.commit()
+        .await
+        .context("commit sponsor-day close with campaign detail")?;
+    Ok(true)
+}
+
+/// Per-campaign detail of one frozen sponsor-day, ordered by `campaign_id`. Empty for legacy days
+/// frozen before `0024_` (their sponsor-level `usage_snapshots` row is the only record).
+pub async fn list_campaign_usage_snapshots_for_day(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+    billing_day: NaiveDate,
+) -> anyhow::Result<Vec<CampaignUsageSnapshotRow>> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let rows = sqlx::query_as::<_, CampaignUsageSnapshotRow>(
+        "SELECT id, tenant_id, shop_id, sponsor_id, campaign_id, billing_day, valid_renders, \
+         valid_viewables, confirmed_clicks, verified_gross_minor, billed_gross_minor, currency, \
+         frozen_at FROM campaign_usage_snapshots \
+         WHERE tenant_id = $1 AND shop_id = $2 AND sponsor_id = $3 AND billing_day = $4 \
+         ORDER BY campaign_id",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(sponsor_id)
+    .bind(billing_day)
+    .fetch_all(&mut *tx)
+    .await
+    .context("list campaign usage snapshots for a sponsor-day")?;
+    tx.commit()
+        .await
+        .context("commit campaign usage snapshot read")?;
+    Ok(rows)
+}
+
+/// Every frozen day of one campaign on one shop, ordered by `billing_day`.
+pub async fn list_campaign_usage_snapshots_for_campaign(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    campaign_id: i64,
+) -> anyhow::Result<Vec<CampaignUsageSnapshotRow>> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let rows = sqlx::query_as::<_, CampaignUsageSnapshotRow>(
+        "SELECT id, tenant_id, shop_id, sponsor_id, campaign_id, billing_day, valid_renders, \
+         valid_viewables, confirmed_clicks, verified_gross_minor, billed_gross_minor, currency, \
+         frozen_at FROM campaign_usage_snapshots \
+         WHERE tenant_id = $1 AND shop_id = $2 AND campaign_id = $3 \
+         ORDER BY billing_day",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(campaign_id)
+    .fetch_all(&mut *tx)
+    .await
+    .context("list campaign usage snapshots for a campaign")?;
+    tx.commit()
+        .await
+        .context("commit campaign usage snapshot read")?;
+    Ok(rows)
 }
 
 /// The deterministic reference of a late-IVT credit for one frozen sponsor-day.
@@ -465,6 +814,102 @@ mod tests {
             "CPA needs verified order attribution before it can bill"
         );
         assert!(campaign_spend_minor("cpcv", 0, 1, 100).is_err());
+    }
+
+    #[test]
+    fn each_campaign_cap_binds_on_its_own_budget_and_never_goes_negative() {
+        assert_eq!(
+            clamp_day_spend(15_000, 10_000, 0),
+            10_000,
+            "a positive cap binds on the first day"
+        );
+        assert_eq!(
+            clamp_day_spend(15_000, 10_000, 4_000),
+            6_000,
+            "only the budget still unbilled may bill"
+        );
+        assert_eq!(
+            clamp_day_spend(15_000, 10_000, 10_000),
+            0,
+            "an exhausted campaign bills nothing while its usage is still recorded"
+        );
+        assert_eq!(
+            clamp_day_spend(15_000, 10_000, 12_000),
+            0,
+            "an over-billed prior total cannot produce a negative charge"
+        );
+        assert_eq!(
+            clamp_day_spend(15_000, 0, 999_999),
+            15_000,
+            "a zero budget is the legacy uncapped behaviour"
+        );
+        assert_eq!(clamp_day_spend(0, 10_000, 0), 0);
+    }
+
+    fn close_input(campaigns: Vec<CampaignDayCloseInput>) -> CloseSponsorDayWithCampaignsInput {
+        CloseSponsorDayWithCampaignsInput {
+            shop_id: 7,
+            sponsor_id: 3,
+            billing_day: NaiveDate::from_ymd_opt(2026, 12, 14).expect("date"),
+            currency: "CZK".to_string(),
+            campaigns,
+            unpriced_renders: 0,
+            unpriced_viewables: 0,
+            unpriced_clicks: 0,
+        }
+    }
+
+    fn campaign_close(campaign_id: i64, currency: &str) -> CampaignDayCloseInput {
+        CampaignDayCloseInput {
+            campaign_id,
+            valid_renders: 10,
+            valid_viewables: 1_000,
+            confirmed_clicks: 2,
+            verified_gross_minor: 15_000,
+            currency: currency.to_string(),
+        }
+    }
+
+    #[test]
+    fn currency_is_a_three_letter_iso_code_after_trimming_and_uppercasing() {
+        assert_eq!(normalize_currency(" czk ").expect("czk"), "CZK");
+        assert!(normalize_currency("CZ").is_err());
+        assert!(normalize_currency("CZKK").is_err());
+        assert!(normalize_currency("C1K").is_err());
+    }
+
+    #[test]
+    fn a_sponsor_day_close_rejects_duplicates_negatives_and_mixed_currencies() {
+        assert_eq!(
+            validate_sponsor_day_close(&close_input(vec![
+                campaign_close(10, "CZK"),
+                campaign_close(11, "czk"),
+            ]))
+            .expect("valid close"),
+            "CZK"
+        );
+
+        assert!(
+            validate_sponsor_day_close(&close_input(vec![
+                campaign_close(10, "CZK"),
+                campaign_close(10, "CZK"),
+            ]))
+            .is_err(),
+            "a campaign may appear only once per sponsor-day"
+        );
+
+        let mut negative = campaign_close(10, "CZK");
+        negative.verified_gross_minor = -1;
+        assert!(validate_sponsor_day_close(&close_input(vec![negative])).is_err());
+
+        assert!(
+            validate_sponsor_day_close(&close_input(vec![campaign_close(10, "EUR")])).is_err(),
+            "a campaign priced in another currency cannot join this sponsor-day"
+        );
+
+        let mut negative_unpriced = close_input(vec![]);
+        negative_unpriced.unpriced_clicks = -1;
+        assert!(validate_sponsor_day_close(&negative_unpriced).is_err());
     }
 
     #[test]

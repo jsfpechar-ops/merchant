@@ -649,6 +649,123 @@ async fn billing_tables_stay_isolated_and_immutable_across_tenants() -> anyhow::
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn campaign_usage_snapshots_stay_isolated_across_tenants() -> anyhow::Result<()> {
+    let pool = pool().await?;
+    grant_rls_tester(&pool).await?;
+    let tenant_a = create_org(&pool, "Campaign Detail A").await?;
+    let tenant_b = create_org(&pool, "Campaign Detail B").await?;
+
+    let shop_a = seed_shop(&pool, tenant_a).await?;
+    let sponsor_a = create_sponsor(&pool, tenant_a, shop_a).await?;
+    let mut tx = sc_db::begin_tenant_tx(&pool, tenant_a).await?;
+    let campaign_a: i64 = sqlx::query_scalar(
+        "INSERT INTO campaigns (tenant_id, shop_id, sponsor_id, name, kind, pricing_model, \
+         unit_rate_minor, budget_minor, state) \
+         VALUES ($1, $2, $3, 'Detail', 'sponsor', 'cpc', 450, 1000, 'live') RETURNING id",
+    )
+    .bind(tenant_a.as_i64())
+    .bind(shop_a)
+    .bind(sponsor_a)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let day = NaiveDate::from_ymd_opt(2026, 12, 14).ok_or_else(|| anyhow::anyhow!("date"))?;
+    let frozen = billing::freeze_sponsor_day_with_campaigns(
+        &pool,
+        tenant_a,
+        &billing::CloseSponsorDayWithCampaignsInput {
+            shop_id: shop_a,
+            sponsor_id: sponsor_a,
+            billing_day: day,
+            currency: "CZK".to_string(),
+            campaigns: vec![billing::CampaignDayCloseInput {
+                campaign_id: campaign_a,
+                valid_renders: 10,
+                valid_viewables: 0,
+                confirmed_clicks: 5,
+                verified_gross_minor: 2_250,
+                currency: "CZK".to_string(),
+            }],
+            unpriced_renders: 0,
+            unpriced_viewables: 0,
+            unpriced_clicks: 0,
+        },
+    )
+    .await?;
+    assert!(frozen, "the sponsor-day freezes once");
+
+    assert_eq!(
+        visible_as(
+            &pool,
+            tenant_a,
+            "SELECT COUNT(*) FROM campaign_usage_snapshots"
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        visible_as(
+            &pool,
+            tenant_b,
+            "SELECT COUNT(*) FROM campaign_usage_snapshots"
+        )
+        .await?,
+        0,
+        "tenant B cannot see tenant A campaign detail"
+    );
+    assert!(billing::list_campaign_usage_snapshots_for_day(
+        &pool, tenant_b, shop_a, sponsor_a, day
+    )
+    .await?
+    .is_empty());
+    assert!(billing::list_campaign_usage_snapshots_for_campaign(
+        &pool, tenant_b, shop_a, campaign_a
+    )
+    .await?
+    .is_empty());
+
+    let own =
+        billing::list_campaign_usage_snapshots_for_campaign(&pool, tenant_a, shop_a, campaign_a)
+            .await?;
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        own[0].billed_gross_minor, 1_000,
+        "the 2,250 gross is capped at the campaign's own 1,000 budget"
+    );
+    assert_eq!(own[0].verified_gross_minor, 2_250);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL ROLE sc_rls_tester")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_b.as_i64().to_string())
+        .execute(&mut *tx)
+        .await?;
+    let forged = sqlx::query(
+        "INSERT INTO campaign_usage_snapshots \
+         (tenant_id, shop_id, sponsor_id, campaign_id, billing_day, valid_renders, \
+          valid_viewables, confirmed_clicks, verified_gross_minor, billed_gross_minor, currency) \
+         VALUES ($1, $2, $3, $4, '2026-12-15', 0, 0, 0, 0, 0, 'CZK')",
+    )
+    .bind(tenant_a.as_i64())
+    .bind(shop_a)
+    .bind(sponsor_a)
+    .bind(campaign_a)
+    .execute(&mut *tx)
+    .await;
+    assert!(
+        forged.is_err(),
+        "RLS WITH CHECK rejects a campaign row written under another tenant"
+    );
+    tx.rollback().await?;
+
+    Ok(())
+}
+
 async fn seed_line_item(
     pool: &sqlx::PgPool,
     tenant: TenantId,
