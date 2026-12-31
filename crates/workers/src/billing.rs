@@ -18,14 +18,14 @@ use sc_core::limits::BILLING_DAY_CLOSE_DELAY;
 use sc_core::state_machines::{BillingDayEvent, BillingDayState};
 use sc_core::TenantId;
 use sc_db::repos::billing::{
-    append_ledger_credit, campaign_spend_minor, clamp_day_spend, freeze_daily_usage_snapshot,
-    get_usage_snapshot, late_ivt_reference, load_billing_close_targets, prior_billed_spend_minor,
-    sponsor_budget_minor, BillingCloseTarget, CloseSponsorDayInput,
+    append_ledger_credit, campaign_spend_minor, freeze_sponsor_day_with_campaigns,
+    get_usage_snapshot, late_ivt_reference, load_billing_close_targets, BillingCloseTarget,
+    CampaignDayCloseInput, CloseSponsorDayWithCampaignsInput,
 };
 use sc_db::repos::invoices::record_billing_day_closure;
 use sc_db::repos::traffic_quality::is_sivt_complete_for_day;
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -228,6 +228,111 @@ pub fn sponsor_day_totals(
     Ok(totals)
 }
 
+/// The per-campaign close of one sponsor-day, ready for `freeze_sponsor_day_with_campaigns`.
+///
+/// Every close target of the sponsor on this shop appears, including campaigns with no usage that
+/// day, so a zero-delivery campaign still records its zero detail. Usage attributed to a campaign
+/// that is no longer a target stays in the unpriced counters and never adds spend.
+pub fn build_sponsor_day_close_input(
+    shop_id: i64,
+    sponsor_id: i64,
+    billing_day: NaiveDate,
+    currency: &str,
+    usage: &[SponsorCampaignDailyUsage],
+    targets: &[BillingCloseTarget],
+) -> anyhow::Result<CloseSponsorDayWithCampaignsInput> {
+    let currency = currency.trim().to_uppercase();
+    let mut campaign_targets: Vec<&BillingCloseTarget> = targets
+        .iter()
+        .filter(|target| target.shop_id == shop_id && target.sponsor_id == sponsor_id)
+        .collect();
+    campaign_targets.sort_by_key(|target| target.campaign_id);
+    if campaign_targets
+        .windows(2)
+        .any(|pair| pair[0].campaign_id == pair[1].campaign_id)
+    {
+        anyhow::bail!("a campaign appears twice among the billing close targets");
+    }
+    let target_ids: HashSet<i64> = campaign_targets
+        .iter()
+        .map(|target| target.campaign_id)
+        .collect();
+
+    let mut counts: HashMap<i64, (i64, i64, i64)> = HashMap::new();
+    for row in usage.iter().filter(|row| row.sponsor_id == sponsor_id) {
+        let entry = counts.entry(row.campaign_id).or_default();
+        entry.0 = entry
+            .0
+            .checked_add(row.valid_renders)
+            .context("daily renders overflow i64")?;
+        entry.1 = entry
+            .1
+            .checked_add(row.valid_viewables)
+            .context("daily viewables overflow i64")?;
+        entry.2 = entry
+            .2
+            .checked_add(row.confirmed_clicks)
+            .context("daily clicks overflow i64")?;
+    }
+
+    let mut campaigns = Vec::with_capacity(campaign_targets.len());
+    for target in &campaign_targets {
+        let target_currency = target.currency.trim().to_uppercase();
+        if target_currency != currency {
+            anyhow::bail!(
+                "campaign {} is priced in {target_currency}, not {currency}",
+                target.campaign_id
+            );
+        }
+        let (valid_renders, valid_viewables, confirmed_clicks) = counts
+            .get(&target.campaign_id)
+            .copied()
+            .unwrap_or((0, 0, 0));
+        campaigns.push(CampaignDayCloseInput {
+            campaign_id: target.campaign_id,
+            valid_renders,
+            valid_viewables,
+            confirmed_clicks,
+            verified_gross_minor: campaign_spend_minor(
+                &target.pricing_model,
+                valid_viewables,
+                confirmed_clicks,
+                target.unit_rate_minor,
+            )?,
+            currency: target_currency,
+        });
+    }
+
+    let mut unpriced_renders: i64 = 0;
+    let mut unpriced_viewables: i64 = 0;
+    let mut unpriced_clicks: i64 = 0;
+    for (campaign_id, (renders, viewables, clicks)) in &counts {
+        if target_ids.contains(campaign_id) {
+            continue;
+        }
+        unpriced_renders = unpriced_renders
+            .checked_add(*renders)
+            .context("unpriced renders overflow i64")?;
+        unpriced_viewables = unpriced_viewables
+            .checked_add(*viewables)
+            .context("unpriced viewables overflow i64")?;
+        unpriced_clicks = unpriced_clicks
+            .checked_add(*clicks)
+            .context("unpriced clicks overflow i64")?;
+    }
+
+    Ok(CloseSponsorDayWithCampaignsInput {
+        shop_id,
+        sponsor_id,
+        billing_day,
+        currency,
+        campaigns,
+        unpriced_renders,
+        unpriced_viewables,
+        unpriced_clicks,
+    })
+}
+
 /// Freezes every shop-day whose local midnights (plus the close delay) have passed.
 ///
 /// The targets, the shop time zones and the due state are read in Postgres, which is committed
@@ -335,33 +440,18 @@ pub async fn close_due_days_with(
                 continue;
             }
 
-            let totals = sponsor_day_totals(&usage, &shop_targets, sponsor_id)?;
-
-            // Over-delivery is always free (`docs/AD-SERVING.md` §1): a campaign that served more
-            // than it bought is billed for its budget and no more. Both terms are `i64` minor
-            // units, and `clamp_day_spend` is pure integer arithmetic.
-            let budget_minor =
-                sponsor_budget_minor(pool, tenant_id, shop.shop_id, sponsor_id).await?;
-            let prior_billed_minor =
-                prior_billed_spend_minor(pool, tenant_id, shop.shop_id, sponsor_id).await?;
-            let billable_spend_minor =
-                clamp_day_spend(totals.spend_minor, budget_minor, prior_billed_minor);
-
-            let frozen = freeze_daily_usage_snapshot(
-                pool,
-                tenant_id,
-                &CloseSponsorDayInput {
-                    shop_id: shop.shop_id,
-                    sponsor_id,
-                    billing_day: shop.billing_day,
-                    valid_renders: totals.valid_renders,
-                    valid_viewables: totals.valid_viewables,
-                    confirmed_clicks: totals.confirmed_clicks,
-                    spend_minor: billable_spend_minor,
-                    currency: currency.clone(),
-                },
-            )
-            .await?;
+            // Over-delivery is always free (`docs/AD-SERVING.md` §1): each campaign is capped at its
+            // own `budget_minor` less what its own earlier days billed. Budgets are never pooled
+            // across a sponsor's campaigns.
+            let input = build_sponsor_day_close_input(
+                shop.shop_id,
+                sponsor_id,
+                shop.billing_day,
+                &currency,
+                &usage,
+                &shop_targets,
+            )?;
+            let frozen = freeze_sponsor_day_with_campaigns(pool, tenant_id, &input).await?;
             if frozen {
                 tick.sponsors_closed += 1;
                 let transition = BillingDayState::Closing
@@ -727,6 +817,85 @@ mod tests {
             "the older day is closed before the newer one"
         );
         assert_eq!(pass.len(), 2);
+    }
+
+    fn close_day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 14).expect("date")
+    }
+
+    #[test]
+    fn every_campaign_of_the_sponsor_gets_a_row_even_without_usage() {
+        let targets = [
+            target(10, 3, "cpm", 15_000),
+            target(11, 3, "cpm", 15_000),
+            target(12, 4, "cpc", 100),
+        ];
+        let rows = [usage(3, 10, 1_000, 1_000, 0)];
+
+        let input = build_sponsor_day_close_input(2, 3, close_day(), "czk", &rows, &targets)
+            .expect("close input");
+
+        assert_eq!(input.sponsor_id, 3);
+        assert_eq!(input.currency, "CZK");
+        assert_eq!(
+            input
+                .campaigns
+                .iter()
+                .map(|campaign| campaign.campaign_id)
+                .collect::<Vec<_>>(),
+            vec![10, 11],
+            "the other sponsor's campaign is not in this sponsor-day"
+        );
+        let idle = &input.campaigns[1];
+        assert_eq!(idle.verified_gross_minor, 0);
+        assert_eq!(idle.valid_viewables, 0);
+        assert_eq!(idle.currency, "CZK");
+    }
+
+    #[test]
+    fn fixture_one_prices_campaign_a_at_15000_and_leaves_campaign_b_at_zero() {
+        let targets = [target(10, 3, "cpm", 15_000), target(11, 3, "cpm", 15_000)];
+        let rows = [usage(3, 10, 1_000, 1_000, 0)];
+
+        let input = build_sponsor_day_close_input(2, 3, close_day(), "CZK", &rows, &targets)
+            .expect("close input");
+
+        let a = &input.campaigns[0];
+        assert_eq!(a.campaign_id, 10);
+        assert_eq!(a.valid_renders, 1_000);
+        assert_eq!(a.valid_viewables, 1_000);
+        assert_eq!(
+            a.verified_gross_minor, 15_000,
+            "1,000 viewables at 15,000 per 1,000"
+        );
+        let b = &input.campaigns[1];
+        assert_eq!(b.campaign_id, 11);
+        assert_eq!(b.valid_viewables, 0);
+        assert_eq!(b.verified_gross_minor, 0);
+    }
+
+    #[test]
+    fn usage_on_an_unknown_campaign_is_counted_as_unpriced_and_never_priced() {
+        let targets = [target(10, 3, "cpc", 450)];
+        let rows = [usage(3, 10, 1, 0, 2), usage(3, 99, 7, 5, 4)];
+
+        let input = build_sponsor_day_close_input(2, 3, close_day(), "CZK", &rows, &targets)
+            .expect("close input");
+
+        assert_eq!(input.campaigns.len(), 1);
+        assert_eq!(input.campaigns[0].verified_gross_minor, 900);
+        assert_eq!(input.unpriced_renders, 7);
+        assert_eq!(input.unpriced_viewables, 5);
+        assert_eq!(input.unpriced_clicks, 4);
+    }
+
+    #[test]
+    fn a_target_in_another_currency_than_the_sponsor_day_is_rejected() {
+        let mut eur = target(11, 3, "cpm", 15_000);
+        eur.currency = "EUR".to_string();
+        let targets = [target(10, 3, "cpc", 450), eur];
+
+        assert!(build_sponsor_day_close_input(2, 3, close_day(), "CZK", &[], &targets).is_err());
     }
 
     #[test]
