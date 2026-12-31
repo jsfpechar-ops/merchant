@@ -283,7 +283,13 @@ async fn handle_ingest(
     let mut enriched = Vec::with_capacity(batch.events.len());
     for ev in batch.events {
         let clock_skewed = (server_now - ev.client_time).num_seconds().abs() > max_skew_secs;
-        let ivt = ivt_classifier.classify(user_agent, client_ip, client_asn, clock_skewed);
+        let ivt = ivt_classifier.classify(
+            user_agent,
+            client_ip,
+            client_asn,
+            clock_skewed,
+            ev.client_signals,
+        );
         let device_class = derive_device_class(user_agent, ev.viewport_w, ivt.flags);
         let quota_sampled = decision == RateDecision::QuotaSampled;
         let flags = if quota_sampled {
@@ -390,6 +396,7 @@ mod tests {
                 page_type: PageType::Home,
                 page_path: "/".to_string(),
                 viewport_w: 1440,
+                client_signals: 0,
                 traffic_source: "direct".to_string(),
                 consent_state: ConsentState::Aggregate,
                 gdpr_applies: GdprApplies::Yes,
@@ -736,6 +743,69 @@ mod tests {
             assert_ne!(events[0].ivt_flags & ivt_flags::HEADLESS_SIGNAL, 0);
             assert_eq!(events[0].traffic_class, TrafficClass::Givt);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn client_signals_are_labelled_and_never_dropped() {
+        let (app, _ivt, dir) = offline_test_app().await;
+        let chrome = "Mozilla/5.0 (Windows NT 10.0) Chrome/130";
+
+        for signals in [
+            client_signals::WEBDRIVER,
+            client_signals::ZERO_VIEWPORT | client_signals::HIDDEN_AT_RENDER,
+            client_signals::HIDDEN_AT_RENDER,
+        ] {
+            let mut batch = sample_batch();
+            batch.events[0].client_signals = signals;
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/e")
+                .header("content-type", "text/plain")
+                .header("user-agent", chrome)
+                .body(Body::from(serde_json::to_vec(&batch).expect("json")))
+                .expect("req");
+            let response = app.clone().oneshot(request).await.expect("resp");
+            assert_eq!(
+                response.status(),
+                TestStatus::NO_CONTENT,
+                "signals={signals}"
+            );
+        }
+
+        // A legacy SDK payload that omits the additive field entirely is still accepted.
+        let mut legacy = serde_json::to_value(sample_batch()).expect("to value");
+        legacy["events"][0]
+            .as_object_mut()
+            .expect("obj")
+            .remove("client_signals");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/e")
+            .header("content-type", "text/plain")
+            .header("user-agent", chrome)
+            .body(Body::from(serde_json::to_vec(&legacy).expect("json")))
+            .expect("req");
+        let response = app.clone().oneshot(request).await.expect("resp");
+        assert_eq!(response.status(), TestStatus::NO_CONTENT);
+
+        let spool = DiskSpool::new(dir.clone()).expect("spool");
+        let files = spool.list_pending().await.expect("pending");
+        assert_eq!(files.len(), 4, "every batch is retained, never dropped");
+        let mut seen = Vec::new();
+        for path in &files {
+            let events = DiskSpool::read_file(path).await.expect("read");
+            seen.push((events[0].ivt_flags, events[0].traffic_class));
+        }
+        assert_ne!(seen[0].0 & ivt_flags::HEADLESS_SIGNAL, 0);
+        assert_eq!(seen[0].1, TrafficClass::Givt);
+        assert_ne!(seen[1].0 & ivt_flags::HEADLESS_SIGNAL, 0);
+        assert_eq!(seen[1].1, TrafficClass::Suspect);
+        assert_eq!(seen[2].0 & ivt_flags::HEADLESS_SIGNAL, 0);
+        assert_eq!(seen[2].1, TrafficClass::Valid);
+        assert_eq!(seen[3].0 & ivt_flags::HEADLESS_SIGNAL, 0);
+        assert_eq!(seen[3].1, TrafficClass::Valid);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

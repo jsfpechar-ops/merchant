@@ -19,6 +19,10 @@ const ROOT = join(HERE, "..");
 const REPO = join(ROOT, "..");
 const DIST = join(REPO, "sdk", "dist");
 const FIXTURES = join(ROOT, "fixtures");
+// The same preset table the shoptet connector compiles into the binary
+// (crates/shoptet/src/presets.rs). Reading it here keeps the E2E matrix and the shipped
+// anchors on one source of truth, so the two can never drift apart.
+const PRESETS_JSON = join(REPO, "crates", "shoptet", "presets", "templates.json");
 
 export const PORT = Number(process.env.E2E_PORT || 4173);
 export const SHOP_ID = 42;
@@ -303,6 +307,111 @@ function page(name, options) {
   return html;
 }
 
+// Shoptet writes `after_begin` & friends in the preset table; the SDK inserts with the DOM
+// `insertAdjacentElement` positions, so the fixture setup carries the mapped name.
+const DOM_INSERT_POSITIONS = {
+  before_begin: "beforebegin",
+  after_begin: "afterbegin",
+  before_end: "beforeend",
+  after_end: "afterend"
+};
+
+function loadTemplatePresets() {
+  return JSON.parse(readFileSync(PRESETS_JSON, "utf8"));
+}
+
+/// The setup document for one template home page: the launch hero carousel anchored through the
+/// preset's own selector list, so the SDK exercises the exact anchor a shop would ship.
+function templateSetup(rule) {
+  const base = setup(3);
+  const hero = base.placements[0];
+  return Object.assign({}, base, {
+    placements: [
+      Object.assign({}, hero, {
+        anchor: {
+          selector: rule.selector,
+          insert_position: DOM_INSERT_POSITIONS[rule.insert_position] || "beforeend"
+        }
+      })
+    ]
+  });
+}
+
+/// One structural home page per Shoptet 3rd-generation template (`11d`). The anchor DOM matches
+/// the preset selector (`#content.template-<name> .homepage-banner`), and the `<style id="sc-cls">`
+/// block reserves the preset's exact heights the way the production `/template-include` does: on
+/// the anchor's `::before` until the SDK mounts (guarded so it collapses the moment the wrapper
+/// exists), and on the `[data-sc-placement]` wrapper itself.
+function templatePage(name) {
+  const presets = loadTemplatePresets();
+  const template = presets.templates[name];
+  const rule = template && template.home && template.home.hero_carousel;
+  if (!rule) {
+    return null;
+  }
+  const mobile = rule.min_height_mobile_px;
+  const desktop = rule.min_height_desktop_px;
+  // Production guards the placeholder with `:not(:has(> sc-placement))`; this fixture mounts the
+  // SDK's `div[data-sc-placement]` wrapper, so the guard watches for that instead.
+  const guard = ":not(:has(> [data-sc-placement]))";
+  const anchorReservations = rule.selector
+    .split(",")
+    .map((selector) => selector.trim())
+    .filter((selector) => selector.length > 0)
+    .map(
+      (selector) =>
+        `@media (max-width:767px){${selector}${guard}::before{content:"";display:block;height:${mobile}px}}` +
+        `@media (min-width:768px){${selector}${guard}::before{content:"";display:block;height:${desktop}px}}`
+    )
+    .join("\n");
+  const clsStyle =
+    `<style id="sc-cls">\n` +
+    `[data-sc-placement="1"]{display:block;height:${mobile}px;contain:layout style;overflow:hidden}\n` +
+    `@media (min-width:768px){[data-sc-placement="1"]{height:${desktop}px}}\n` +
+    anchorReservations +
+    `\n</style>`;
+  return `<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shoptet 3rd gen — ${name} home</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; color: #14161a; background: #fff; }
+  header.site { display: flex; gap: 16px; align-items: center; padding: 12px 24px; border-bottom: 1px solid #e6e8ec; }
+  header.site nav { display: flex; gap: 16px; font-size: 14px; }
+  main { max-width: 1120px; margin: 0 auto; padding: 16px 24px 64px; }
+  h1 { font-size: 24px; margin: 16px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+  .card { border: 1px solid #e6e8ec; border-radius: 12px; padding: 12px; }
+  .card img { width: 100%; height: 160px; object-fit: cover; border-radius: 8px; }
+  footer { padding: 24px; border-top: 1px solid #e6e8ec; font-size: 13px; color: #5b6169; }
+</style>
+${clsStyle}
+<script src="/dist/sc.js" defer></script>
+<script type="application/json" id="sc-setup">${JSON.stringify(templateSetup(rule))}</script>
+</head>
+<body data-sc-page-type="home">
+<header class="site">
+  <strong>Fixture shop</strong>
+  <nav><a href="/">Home</a><a href="/kategorie/obuv">Category</a><a href="/kosik">Cart</a></nav>
+</header>
+<main>
+  <div id="content" class="template-${name}">
+    <div class="homepage-banner"></div>
+    <h1>Novinky</h1>
+    <div class="grid">
+      <div class="card"><img src="/media/product.svg" alt="Sample boot"><p>Sample boot</p><p>1299,00 CZK</p></div>
+      <div class="card"><img src="/media/product.svg" alt="Sample jacket"><p>Sample jacket</p><p>2490,00 CZK</p></div>
+      <div class="card"><img src="/media/product.svg" alt="Sample cap"><p>Sample cap</p><p>390,00 CZK</p></div>
+    </div>
+  </div>
+</main>
+<footer>Fixture storefront for the merchant Playwright matrix.</footer>
+</body>
+</html>`;
+}
+
 function json(response, status, payload) {
   const body = JSON.stringify(payload);
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -399,6 +508,16 @@ const server = createServer(async (request, response) => {
       readFileSync(join(DIST, path.replace("/dist/", "")), "utf8"),
       "text/javascript; charset=utf-8"
     );
+  }
+
+  // Parameterized Shoptet 3rd-gen template homes (`11d`): /tpl/<name> for every key in
+  // crates/shoptet/presets/templates.json.
+  if (path.startsWith("/tpl/")) {
+    const html = templatePage(decodeURIComponent(path.slice("/tpl/".length)));
+    if (html !== null) {
+      return text(response, 200, html);
+    }
+    return text(response, 404, "<!doctype html><title>404</title><h1>unknown template</h1>");
   }
 
   const baseline = path.startsWith("/baseline/");

@@ -28,6 +28,13 @@ export function collectAutomationSignals(win, doc) {
   };
 }
 
+/// The `01d` client_signals bitmask (`crates/core/src/event.rs`): bit 0 webdriver, bit 1 zero
+/// viewport, bit 2 hidden at render. The collector labels with it, never drops.
+export function encodeAutomationSignals(win, doc) {
+  const s = collectAutomationSignals(win, doc);
+  return (s.webdriver ? 1 : 0) | (s.zeroViewport ? 2 : 0) | (s.hiddenAtRender ? 4 : 0);
+}
+
 export function isLandingSafeHref(href) {
   return typeof href === "string" && (/^https:\/\//i.test(href) || /^\/(?!\/)/.test(href));
 }
@@ -45,11 +52,7 @@ export function isSameOriginHref(href, origin) {
 }
 
 export function decorateClickHref(href, impressionId, origin) {
-  if (
-    !isSameOriginHref(href, origin) ||
-    typeof impressionId !== "string" ||
-    impressionId.length === 0
-  ) {
+  if (!isSameOriginHref(href, origin) || typeof impressionId !== "string" || impressionId.length === 0) {
     return href;
   }
   const cut = href.indexOf("#");
@@ -121,11 +124,7 @@ export function consumeLandingContext(win, options) {
   if (match) {
     const history = source.history;
     if (history && typeof history.replaceState === "function") {
-      history.replaceState(
-        null,
-        "",
-        (location.pathname || "/") + (typeof location.search === "string" ? location.search : "")
-      );
+      history.replaceState(null, "", (location.pathname || "/") + (typeof location.search === "string" ? location.search : ""));
     }
     clearPendingLanding(source);
     return { impression_id: match[1], recovered: false };
@@ -133,12 +132,7 @@ export function consumeLandingContext(win, options) {
 
   const pending = readPendingLanding(source);
   clearPendingLanding(source);
-  if (
-    !pending ||
-    typeof pending.imp !== "string" ||
-    pending.imp.length === 0 ||
-    opts.personalDataAllowed !== true
-  ) {
+  if (!pending || typeof pending.imp !== "string" || pending.imp.length === 0 || opts.personalDataAllowed !== true) {
     return null;
   }
 

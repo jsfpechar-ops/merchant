@@ -98,6 +98,7 @@ fn build_synthetic_events(count: usize, duplicate_rate: f64) -> Vec<IncomingEven
             page_type: PageType::Home,
             page_path: "/".to_string(),
             viewport_w: 1440,
+            client_signals: 0,
             traffic_source: "direct".to_string(),
             consent_state: ConsentState::Aggregate,
             gdpr_applies: GdprApplies::Yes,

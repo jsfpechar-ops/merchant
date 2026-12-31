@@ -26,6 +26,14 @@ pub mod ivt_flags {
     pub const QUOTA_SAMPLED: u32 = 1 << 9;
 }
 
+/// Bitmask sent by the storefront SDK in `IncomingEvent.client_signals` (`01d`).
+pub mod client_signals {
+    pub const NONE: u32 = 0;
+    pub const WEBDRIVER: u32 = 1 << 0;
+    pub const ZERO_VIEWPORT: u32 = 1 << 1;
+    pub const HIDDEN_AT_RENDER: u32 = 1 << 2;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventType {
@@ -312,6 +320,8 @@ pub struct IncomingEvent {
     pub page_path: String,
     #[serde(default)]
     pub viewport_w: u16,
+    #[serde(default)]
+    pub client_signals: u32,
     #[serde(default)]
     pub traffic_source: String,
     pub consent_state: ConsentState,
@@ -630,6 +640,7 @@ mod tests {
             page_type: PageType::Home,
             page_path: "/".to_string(),
             viewport_w: 1440,
+            client_signals: 0,
             traffic_source: "direct".to_string(),
             consent_state: ConsentState::Aggregate,
             gdpr_applies: GdprApplies::Yes,
@@ -667,6 +678,29 @@ mod tests {
         let raw = serde_json::to_vec(&batch).expect("serialize batch");
         let parsed = IncomingEventBatch::parse_and_validate(&raw).expect("valid batch");
         assert_eq!(parsed.events.len(), 1);
+    }
+
+    #[test]
+    fn legacy_payloads_without_client_signals_deserialize_to_zero() {
+        // SDK clients predating `01d` omit the field entirely; `deny_unknown_fields` must not
+        // turn the additive `#[serde(default)]` into a 400.
+        let mut val = serde_json::to_value(sample_batch(vec![sample_event()])).expect("to value");
+        val["events"][0]
+            .as_object_mut()
+            .expect("obj")
+            .remove("client_signals");
+        let raw = serde_json::to_vec(&val).expect("to vec");
+        let parsed = IncomingEventBatch::parse_and_validate(&raw).expect("legacy batch");
+        assert_eq!(parsed.events[0].client_signals, client_signals::NONE);
+
+        let mut flagged = sample_event();
+        flagged.client_signals = client_signals::WEBDRIVER | client_signals::HIDDEN_AT_RENDER;
+        let raw = serde_json::to_vec(&sample_batch(vec![flagged])).expect("to vec");
+        let parsed = IncomingEventBatch::parse_and_validate(&raw).expect("flagged batch");
+        assert_eq!(
+            parsed.events[0].client_signals,
+            client_signals::WEBDRIVER | client_signals::HIDDEN_AT_RENDER
+        );
     }
 
     #[test]
