@@ -7,8 +7,7 @@
   ansible.builtin.systemd:
     name: "sc-{{ item }}"
     state: restarted
-  loop: "{{ sc_services.keys() | list }}"
-  when: item != 'decision' or (sc_enable_live_decision | bool)
+  loop: "{{ (['merchant'] if sc_deploy_mode == 'combined' else ['collector', 'event-sink', 'api', 'workers']) + (['decision'] if (sc_enable_live_decision | bool) else []) }}"
 
 - name: Restart cloudflared
   ansible.builtin.systemd:
