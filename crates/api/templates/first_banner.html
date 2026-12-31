@@ -5,6 +5,7 @@
 <p class="hint">One guided, resumable draft: a banner image, a sponsor, and a fixed-price flight. Your progress is saved, so you can come back and finish it.</p>
 
 {% if saved %}<p class="badge ok" role="status">Draft saved. Publishing is the next step.</p>{% endif %}
+{% if !publish_notice.is_empty() %}<p class="badge ok" role="status">{{ publish_notice }}</p>{% endif %}
 
 {% if !errors.is_empty() %}
 <div class="error" role="alert">
@@ -147,5 +148,57 @@
   <p class="hint">Your role can view this draft but cannot change it.</p>
   {% endif %}
 </form>
+
+{% if has_draft %}
+<section class="card" id="publish" data-publish-status="{{ publish_status }}">
+  <h2>Publish to the storefront</h2>
+  {% if publish_refused %}
+  <div class="error" role="alert">
+    <p><strong>Publishing did not start.</strong> Fix every item below, then publish again.</p>
+  </div>
+  {% endif %}
+
+  {% if publish_ready %}
+  <p class="badge ok">Every publish requirement is met.</p>
+  {% else %}
+  <p><strong>Before this banner can publish:</strong></p>
+  <ul class="checklist">{% for item in publish_missing %}<li>{{ item }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if !campaign_state.is_empty() %}<p class="hint">Campaign: {{ campaign_state }}{% if !creative_state.is_empty() %} &middot; Banner image: {{ creative_state }}{% endif %}</p>{% endif %}
+
+  <p><strong>Storefront status:</strong> <span class="badge">{{ publish_label }}</span></p>
+  {% if preview_url.is_empty() %}
+  <p class="hint">Add a shop domain to get a storefront preview link.</p>
+  {% else %}
+  <p><a href="{{ preview_url }}" rel="noopener">Open storefront preview</a></p>
+  {% endif %}
+
+  {% if can_publish %}
+  <div class="actions">
+    <form method="post" action="/first-banner/publish">
+      <input type="hidden" name="shop_id" value="{{ shop_id }}">
+      <input type="hidden" name="draft_key" value="{{ draft_key }}">
+      <button type="submit">{{ publish_button_label }}</button>
+    </form>
+    {% if can_pause %}
+    <form method="post" action="/first-banner/pause">
+      <input type="hidden" name="shop_id" value="{{ shop_id }}">
+      <input type="hidden" name="draft_key" value="{{ draft_key }}">
+      <button type="submit" class="secondary">Pause paid delivery</button>
+    </form>
+    {% endif %}
+    {% if can_rollback %}
+    <form method="post" action="/first-banner/rollback">
+      <input type="hidden" name="shop_id" value="{{ shop_id }}">
+      <input type="hidden" name="draft_key" value="{{ draft_key }}">
+      <button type="submit" class="secondary">Rollback to the previous version</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="hint">Your role can view this banner but cannot publish or pause it.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

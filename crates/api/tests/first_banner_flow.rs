@@ -9,9 +9,11 @@ use chrono::{Duration, Utc};
 use sc_api::auth::hash_token;
 use sc_api::config::AppConfig;
 use sc_api::{build_router, AppState};
+use sc_core::state_machines::{CampaignEvent, CreativeEvent, PublishEvent};
 use sc_core::TenantId;
 use sc_db::repos::first_banner_drafts::{self, FirstBannerDraftRow};
-use sc_db::repos::{placements, shops, sponsors};
+use sc_db::repos::publishes::PublishRow;
+use sc_db::repos::{campaigns, creatives, line_items, placements, publishes, shops, sponsors};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
@@ -707,4 +709,510 @@ async fn roles_and_tenants_cannot_cross_the_draft_boundary() {
     assert_eq!(unchanged.id, saved.id);
     assert_eq!(unchanged.campaign_id, saved.campaign_id);
     assert_eq!(unchanged.status, "ready_to_publish");
+}
+
+const PUBLISH: &str = "/first-banner/publish";
+const PAUSE: &str = "/first-banner/pause";
+const ROLLBACK: &str = "/first-banner/rollback";
+
+async fn post_action(
+    app: &Router,
+    uri: &str,
+    cookie: &str,
+    shop_id: i64,
+) -> (StatusCode, HeaderMap, String) {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "shop_id={shop_id}&draft_key={DRAFT_KEY}"
+        )))
+        .expect("build request");
+    send(app, request).await
+}
+
+async fn saved_ready_draft(h: &Harness, label: &str) -> (i64, FirstBannerDraftRow) {
+    let shop_id = create_shop_for(&h.pool, h.tenant_a, label).await;
+    let image = png_banner(600, 600);
+    let (status, _, _) = post_draft(&h.app, &h.cookie_a, &base_fields(shop_id), Some(&image)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "draft saved");
+    let draft = draft_row(&h.pool, h.tenant_a, shop_id)
+        .await
+        .expect("draft row");
+    (shop_id, draft)
+}
+
+/// A live House campaign with an approved creative on the placement, so the readiness check finds
+/// the fallback the compile rule needs.
+async fn seed_house_fallback(pool: &PgPool, tenant: i64, shop_id: i64, placement_id: i64) {
+    let tenant_id = TenantId(tenant);
+    let campaign_id = campaigns::create_campaign(
+        pool,
+        tenant_id,
+        &campaigns::NewCampaign {
+            shop_id,
+            sponsor_id: None,
+            name: "House fallback".to_string(),
+            kind: "house".to_string(),
+            pricing_model: "flat".to_string(),
+            budget_minor: 0,
+            unit_rate_minor: 0,
+            currency: "CZK".to_string(),
+            overall_goal: Some(1_000),
+            daily_goal: None,
+            paced: true,
+        },
+    )
+    .await
+    .expect("create house campaign");
+    for event in [CampaignEvent::Submit, CampaignEvent::ChecksPassedNow] {
+        campaigns::transition_campaign_state(pool, tenant_id, campaign_id, event, "test")
+            .await
+            .expect("house campaign transition");
+    }
+    let line_item_id = line_items::create_line_item(
+        pool,
+        tenant_id,
+        &line_items::NewLineItem {
+            campaign_id,
+            placement_id,
+            tier: 2,
+            weight: 100,
+            targeting: serde_json::json!({}),
+            frequency_cap: None,
+            uses_visitor_data: false,
+        },
+    )
+    .await
+    .expect("create house line item");
+    let creative_id = creatives::create_creative(
+        pool,
+        tenant_id,
+        &creatives::NewCreative {
+            line_item_id,
+            kind: "banner_image".to_string(),
+            content_hash: uuid::Uuid::new_v4().simple().to_string(),
+            asset_urls: serde_json::json!({ "desktop": "/media/house", "mobile": "/media/house" }),
+            href: Some("/kategorie/psi/".to_string()),
+            alt_text: "House banner".to_string(),
+        },
+    )
+    .await
+    .expect("create house creative");
+    for event in [
+        CreativeEvent::StartProcessing,
+        CreativeEvent::ChecksPassed,
+        CreativeEvent::Approve,
+    ] {
+        creatives::transition_creative_state(pool, tenant_id, creative_id, event, "test")
+            .await
+            .expect("house creative transition");
+    }
+}
+
+async fn publishes_for(pool: &PgPool, tenant: i64, shop_id: i64) -> Vec<PublishRow> {
+    publishes::list_publishes(pool, TenantId(tenant), shop_id)
+        .await
+        .expect("list publishes")
+}
+
+async fn campaign_state_of(pool: &PgPool, tenant: i64, campaign_id: i64) -> String {
+    campaigns::get_campaign(pool, TenantId(tenant), campaign_id)
+        .await
+        .expect("load campaign")
+        .expect("campaign exists")
+        .state
+}
+
+async fn creative_state_of(pool: &PgPool, tenant: i64, creative_id: i64) -> String {
+    let mut tx = sc_db::begin_tenant_tx(pool, TenantId(tenant))
+        .await
+        .expect("tenant tx");
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM creatives WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant)
+            .bind(creative_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("load creative state");
+    tx.commit().await.expect("commit creative state");
+    state
+}
+
+async fn set_kill_switch(pool: &PgPool, tenant: i64, shop_id: i64) {
+    let mut tx = sc_db::begin_tenant_tx(pool, TenantId(tenant))
+        .await
+        .expect("tenant tx");
+    sqlx::query("UPDATE shops SET kill_switch = TRUE WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant)
+        .bind(shop_id)
+        .execute(&mut *tx)
+        .await
+        .expect("enable kill switch");
+    tx.commit().await.expect("commit kill switch");
+}
+
+async fn mark_live(pool: &PgPool, tenant: i64, publish_id: i64) {
+    for event in [
+        PublishEvent::StartCompile,
+        PublishEvent::Compiled,
+        PublishEvent::AllTargetsAcked,
+    ] {
+        publishes::transition_publish_state(pool, TenantId(tenant), publish_id, event, "test")
+            .await
+            .expect("publish transition");
+    }
+}
+
+fn location(headers: &HeaderMap) -> String {
+    headers[header::LOCATION]
+        .to_str()
+        .expect("location")
+        .to_string()
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn publish_without_a_house_fallback_is_refused_and_writes_nothing() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-no-fallback").await;
+    let campaign_id = draft.campaign_id.expect("campaign");
+    let creative_id = draft.creative_id.expect("creative");
+    let creative_before = creative_state_of(&h.pool, h.tenant_a, creative_id).await;
+    let counts_before = counts(&h.pool, h.tenant_a).await;
+
+    let (status, _, body) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body.contains("House fallback"),
+        "fallback requirement listed"
+    );
+    assert!(body.contains("Publishing did not start"), "refusal shown");
+
+    assert!(publishes_for(&h.pool, h.tenant_a, shop_id).await.is_empty());
+    assert_eq!(counts(&h.pool, h.tenant_a).await, counts_before);
+    assert_eq!(
+        campaign_state_of(&h.pool, h.tenant_a, campaign_id).await,
+        "draft"
+    );
+    assert_eq!(
+        creative_state_of(&h.pool, h.tenant_a, creative_id).await,
+        creative_before
+    );
+    let after = draft_row(&h.pool, h.tenant_a, shop_id)
+        .await
+        .expect("draft");
+    assert_eq!(after.status, "ready_to_publish");
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn kill_switch_refuses_publish_with_422() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-kill-switch").await;
+    seed_house_fallback(
+        &h.pool,
+        h.tenant_a,
+        shop_id,
+        draft.placement_id.expect("placement"),
+    )
+    .await;
+    set_kill_switch(&h.pool, h.tenant_a, shop_id).await;
+
+    let (status, _, body) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("kill switch"), "kill switch explained");
+    assert!(publishes_for(&h.pool, h.tenant_a, shop_id).await.is_empty());
+    assert_eq!(
+        campaign_state_of(&h.pool, h.tenant_a, draft.campaign_id.expect("campaign")).await,
+        "draft"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn publish_is_idempotent_while_in_flight_and_links_the_storefront_preview() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-publish").await;
+    seed_house_fallback(
+        &h.pool,
+        h.tenant_a,
+        shop_id,
+        draft.placement_id.expect("placement"),
+    )
+    .await;
+    shops::add_shop_domain(
+        &h.pool,
+        TenantId(h.tenant_a),
+        shop_id,
+        "shop.example.cz",
+        Some("cs"),
+    )
+    .await
+    .expect("add shop domain");
+
+    let (status, headers, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location(&headers).contains("published=1"));
+
+    let rows = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, 1);
+    assert_eq!(rows[0].state, "requested");
+    let campaign_id = draft.campaign_id.expect("campaign");
+    let creative_id = draft.creative_id.expect("creative");
+    assert_eq!(
+        campaign_state_of(&h.pool, h.tenant_a, campaign_id).await,
+        "live"
+    );
+    assert_eq!(
+        creative_state_of(&h.pool, h.tenant_a, creative_id).await,
+        "approved"
+    );
+
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "a double click is not an error"
+    );
+    assert_eq!(
+        publishes_for(&h.pool, h.tenant_a, shop_id).await.len(),
+        1,
+        "no second version while the first is in flight"
+    );
+
+    let page = format!("/first-banner?shop_id={shop_id}&draft_key={DRAFT_KEY}&published=1");
+    let (status, _, body) = call(&h.app, &page, &h.cookie_a).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Publish requested"), "publish notice shown");
+    assert!(body.contains("Queued for publish (v1)"), "status shown");
+    assert!(body.contains("sc_preview=1"), "preview link shown");
+    assert!(
+        body.contains("https://shop.example.cz/"),
+        "https preview host"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn failed_publish_retries_with_the_next_monotonic_version() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-retry").await;
+    seed_house_fallback(
+        &h.pool,
+        h.tenant_a,
+        shop_id,
+        draft.placement_id.expect("placement"),
+    )
+    .await;
+
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let first = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    assert_eq!(first[0].version, 1);
+    publishes::transition_publish_state(
+        &h.pool,
+        TenantId(h.tenant_a),
+        first[0].id,
+        PublishEvent::StartCompile,
+        "test",
+    )
+    .await
+    .expect("start compile");
+    publishes::exhaust_publish_retries(
+        &h.pool,
+        TenantId(h.tenant_a),
+        first[0].id,
+        "test",
+        Some("CDN unreachable"),
+    )
+    .await
+    .expect("exhaust retries");
+
+    let page = format!("/first-banner?shop_id={shop_id}&draft_key={DRAFT_KEY}");
+    let (_, _, body) = call(&h.app, &page, &h.cookie_a).await;
+    assert!(
+        body.contains("safe to retry"),
+        "failed publish offers a retry"
+    );
+    assert!(body.contains("Retry publish"), "retry button labelled");
+
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let retried = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    assert_eq!(retried.len(), 2);
+    assert_eq!(retried[0].version, 2, "the retry is the next version");
+    assert_eq!(retried[0].state, "requested");
+    assert_eq!(retried[1].state, "failed", "the failed attempt is kept");
+
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        publishes_for(&h.pool, h.tenant_a, shop_id).await.len(),
+        2,
+        "a double-clicked retry enqueues nothing extra"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn pause_takes_the_live_campaign_out_and_enqueues_the_next_version() {
+    let h = harness().await;
+    let (unpublished_shop, _) = saved_ready_draft(&h, "first-banner-pause-draft").await;
+    let (status, _, body) = post_action(&h.app, PAUSE, &h.cookie_a, unpublished_shop).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("Only a live campaign can be paused"));
+
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-pause").await;
+    seed_house_fallback(
+        &h.pool,
+        h.tenant_a,
+        shop_id,
+        draft.placement_id.expect("placement"),
+    )
+    .await;
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let campaign_id = draft.campaign_id.expect("campaign");
+
+    let (status, headers, _) = post_action(&h.app, PAUSE, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location(&headers).contains("paused=1"));
+    assert_eq!(
+        campaign_state_of(&h.pool, h.tenant_a, campaign_id).await,
+        "paused"
+    );
+    let rows = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    assert_eq!(rows.len(), 2, "pause republishes the storefront");
+    assert_eq!(rows[0].version, 2);
+
+    let (status, _, body) = post_action(&h.app, PAUSE, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "already paused");
+    assert!(body.contains("paused"));
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn rollback_restores_the_previous_setup_as_the_next_version() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-rollback").await;
+    seed_house_fallback(
+        &h.pool,
+        h.tenant_a,
+        shop_id,
+        draft.placement_id.expect("placement"),
+    )
+    .await;
+
+    let (status, _, _) = post_action(&h.app, ROLLBACK, &h.cookie_a, shop_id).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "nothing live to roll back"
+    );
+
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let first = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    mark_live(&h.pool, h.tenant_a, first[0].id).await;
+
+    let (status, headers, _) = post_action(&h.app, ROLLBACK, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location(&headers).contains("rolled_back=1"));
+    let rows = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    assert_eq!(rows[0].version, 2, "rollback is the next monotonic version");
+    assert_eq!(rows[0].state, "requested");
+    assert_eq!(rows[1].state, "rolled_back");
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn rollback_is_refused_when_the_restored_setup_names_a_paused_campaign() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-rollback-guard").await;
+    let placement_id = draft.placement_id.expect("placement");
+    seed_house_fallback(&h.pool, h.tenant_a, shop_id, placement_id).await;
+    let campaign_id = draft.campaign_id.expect("campaign");
+
+    let previous_setup = serde_json::json!({
+        "schema": 3,
+        "placements": [{ "candidates": [{ "campaign_id": campaign_id }] }],
+    });
+    let (older_id, _) = publishes::request_publish(
+        &h.pool,
+        TenantId(h.tenant_a),
+        shop_id,
+        &previous_setup,
+        "test",
+    )
+    .await
+    .expect("request older publish");
+    mark_live(&h.pool, h.tenant_a, older_id).await;
+
+    let (status, _, _) = post_action(&h.app, PUBLISH, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let newest = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    mark_live(&h.pool, h.tenant_a, newest[0].id).await;
+
+    let (status, _, _) = post_action(&h.app, PAUSE, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let before = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+
+    let (status, _, body) = post_action(&h.app, ROLLBACK, &h.cookie_a, shop_id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("which is paused"), "guard names the state");
+    let after = publishes_for(&h.pool, h.tenant_a, shop_id).await;
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "refused rollback enqueues nothing"
+    );
+    assert_eq!(after[0].state, before[0].state);
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres with DATABASE_URL set"]
+async fn publish_actions_are_limited_to_merchant_editors_within_their_tenant() {
+    let h = harness().await;
+    let (shop_id, draft) = saved_ready_draft(&h, "first-banner-publish-roles").await;
+    seed_house_fallback(
+        &h.pool,
+        h.tenant_a,
+        shop_id,
+        draft.placement_id.expect("placement"),
+    )
+    .await;
+    let sponsor_a = sponsors::create_sponsor(
+        &h.pool,
+        TenantId(h.tenant_a),
+        &sponsors::NewSponsor {
+            shop_id,
+            name: "Sponsor A".to_string(),
+            advertiser_name: "Sponsor A".to_string(),
+            payer_name: "Sponsor A".to_string(),
+        },
+    )
+    .await
+    .expect("create sponsor");
+    let sponsor_cookie = seed_member(&h.pool, h.tenant_a, "sponsor", Some(sponsor_a)).await;
+    let viewer_cookie = seed_member(&h.pool, h.tenant_a, "viewer", None).await;
+
+    for uri in [PUBLISH, PAUSE, ROLLBACK] {
+        let (status, _, _) = post_action(&h.app, uri, &sponsor_cookie, shop_id).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "sponsor on {uri}");
+        let (status, _, _) = post_action(&h.app, uri, &viewer_cookie, shop_id).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "viewer on {uri}");
+        let (status, _, _) = post_action(&h.app, uri, &h.cookie_b, shop_id).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "tenant B on {uri}");
+    }
+
+    assert!(publishes_for(&h.pool, h.tenant_a, shop_id).await.is_empty());
+    assert_eq!(
+        campaign_state_of(&h.pool, h.tenant_a, draft.campaign_id.expect("campaign")).await,
+        "draft",
+        "no transition ran for a refused caller"
+    );
 }

@@ -43,6 +43,9 @@ spend. Late SIVT credits for a campaign use `campaign_late_ivt_reference` (`late
 `repos::first_banner_drafts::save_first_banner_draft` writes the draft and the placement, sponsor, campaign,
 line item and creative it points at in one transaction, reusing their ids on resubmit. Draft status is
 `draft` until the image, sponsor and flight are all valid, then `ready_to_publish`.
+`first_banner_drafts::check_first_banner_publish_readiness` lists every reason a publish is refused
+(kill switch, incomplete draft, unpublishable campaign or creative, missing House fallback) in one
+tenant transaction, so the merchant sees all of them at once.
 `list_ledger_entries_for_period` reads the entries whose `billing_day` (or UTC `created_at` date for
 legacy rows) falls inside a closed invoice period, and `get_invoice_for_period` looks up an existing
 invoice for that sponsor and period so repeat generation returns it unchanged.

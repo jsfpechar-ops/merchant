@@ -169,6 +169,185 @@ pub async fn get_first_banner_draft(
     Ok(row)
 }
 
+const KILL_SWITCH_REQUIREMENT: &str = "Shop kill switch is active; turn it off before publishing.";
+const DRAFT_REQUIREMENT: &str =
+    "Save a complete banner draft with an uploaded image before publishing.";
+const HOUSE_FALLBACK_REQUIREMENT: &str = "The selected placement needs an eligible live House fallback campaign with an approved creative before publishing.";
+const SHOP_MISSING_REQUIREMENT: &str = "This shop is not available for publishing.";
+const CAMPAIGN_MISSING_REQUIREMENT: &str =
+    "The banner's campaign no longer exists; save the draft again before publishing.";
+/// Campaign states from which no merchant action can bring the banner back to `live`.
+const UNPUBLISHABLE_CAMPAIGN_STATES: [&str; 4] =
+    ["cancelled", "archived", "completed", "exhausted"];
+/// Creative states the publish path cannot approve.
+const UNPUBLISHABLE_CREATIVE_STATES: [&str; 2] = ["retired", "needs_attention"];
+
+/// What a publish needs before it may touch any state (Brief 13d2). `missing_requirements` lists
+/// every reason a publish is refused, so the merchant sees all of them at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstBannerReadiness {
+    pub has_complete_draft: bool,
+    pub has_house_fallback: bool,
+    pub kill_switch_active: bool,
+    pub campaign_state: Option<String>,
+    pub creative_state: Option<String>,
+    pub missing_requirements: Vec<String>,
+}
+
+impl FirstBannerReadiness {
+    pub fn is_ready(&self) -> bool {
+        self.missing_requirements.is_empty()
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct DraftGate {
+    status: String,
+    placement_id: Option<i64>,
+    sponsor_id: Option<i64>,
+    campaign_id: Option<i64>,
+    line_item_id: Option<i64>,
+    creative_id: Option<i64>,
+    desktop_url: String,
+    href: String,
+    alt_text: String,
+}
+
+/// Checks everything a publish of the draft depends on, in one tenant transaction. The House
+/// fallback query mirrors the compile rule in `crates/workers/src/publisher.rs`: a placement only
+/// ships a House fallback whose line item is not stopped, whose campaign is live and whose creative
+/// is publishable.
+pub async fn check_first_banner_publish_readiness(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    draft_key: &str,
+) -> anyhow::Result<FirstBannerReadiness> {
+    let tenant = tenant_id.as_i64();
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let mut missing = Vec::new();
+
+    let kill_switch: Option<bool> =
+        sqlx::query_scalar("SELECT kill_switch FROM shops WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant)
+            .bind(shop_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("load shop for publish readiness")?;
+    let kill_switch_active = kill_switch.unwrap_or(false);
+    match kill_switch {
+        None => missing.push(SHOP_MISSING_REQUIREMENT.to_string()),
+        Some(true) => missing.push(KILL_SWITCH_REQUIREMENT.to_string()),
+        Some(false) => {}
+    }
+
+    let draft: Option<DraftGate> = sqlx::query_as(
+        "SELECT status, placement_id, sponsor_id, campaign_id, line_item_id, creative_id, \
+         desktop_url, href, alt_text FROM first_banner_drafts \
+         WHERE tenant_id = $1 AND shop_id = $2 AND draft_key = $3",
+    )
+    .bind(tenant)
+    .bind(shop_id)
+    .bind(draft_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("load draft for publish readiness")?;
+
+    let has_complete_draft = draft.as_ref().is_some_and(|draft| {
+        draft.status == "ready_to_publish"
+            && draft.placement_id.is_some()
+            && draft.sponsor_id.is_some()
+            && draft.campaign_id.is_some()
+            && draft.line_item_id.is_some()
+            && draft.creative_id.is_some()
+            && !draft.desktop_url.is_empty()
+            && !draft.href.is_empty()
+            && !draft.alt_text.is_empty()
+    });
+    if !has_complete_draft {
+        missing.push(DRAFT_REQUIREMENT.to_string());
+    }
+
+    let mut campaign_state = None;
+    if let Some(campaign_id) = draft.as_ref().and_then(|draft| draft.campaign_id) {
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM campaigns WHERE tenant_id = $1 AND id = $2 AND shop_id = $3",
+        )
+        .bind(tenant)
+        .bind(campaign_id)
+        .bind(shop_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("load draft campaign state")?;
+        match state {
+            None => missing.push(CAMPAIGN_MISSING_REQUIREMENT.to_string()),
+            Some(state) => {
+                if UNPUBLISHABLE_CAMPAIGN_STATES.contains(&state.as_str()) {
+                    missing.push(format!(
+                        "The banner's campaign is {state} and cannot go live again; save the banner as a new draft."
+                    ));
+                }
+                campaign_state = Some(state);
+            }
+        }
+    }
+
+    let mut creative_state = None;
+    if let Some(creative_id) = draft.as_ref().and_then(|draft| draft.creative_id) {
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM creatives WHERE tenant_id = $1 AND id = $2")
+                .bind(tenant)
+                .bind(creative_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("load draft creative state")?;
+        if let Some(state) = state {
+            if UNPUBLISHABLE_CREATIVE_STATES.contains(&state.as_str()) {
+                missing.push(format!(
+                    "The banner image is {state} and cannot be published; save a new draft with a fresh image."
+                ));
+            }
+            creative_state = Some(state);
+        }
+    }
+
+    let mut has_house_fallback = false;
+    if let Some(placement_id) = draft.as_ref().and_then(|draft| draft.placement_id) {
+        has_house_fallback = sqlx::query_scalar(
+            "SELECT EXISTS (\
+               SELECT 1 FROM line_items li \
+               JOIN campaigns c ON c.id = li.campaign_id AND c.tenant_id = li.tenant_id \
+               JOIN creatives cr ON cr.line_item_id = li.id AND cr.tenant_id = li.tenant_id \
+               WHERE li.tenant_id = $1 AND li.placement_id = $2 \
+                 AND li.state NOT IN ('paused', 'exhausted', 'archived', 'retired') \
+                 AND li.pacing_probability > 0 \
+                 AND c.kind = 'house' AND c.state = 'live' \
+                 AND cr.state IN ('approved', 'in_use'))",
+        )
+        .bind(tenant)
+        .bind(placement_id)
+        .fetch_one(&mut *tx)
+        .await
+        .context("check house fallback for publish readiness")?;
+        if !has_house_fallback {
+            missing.push(HOUSE_FALLBACK_REQUIREMENT.to_string());
+        }
+    }
+
+    tx.commit()
+        .await
+        .context("commit publish readiness check")?;
+
+    Ok(FirstBannerReadiness {
+        has_complete_draft,
+        has_house_fallback,
+        kill_switch_active,
+        campaign_state,
+        creative_state,
+        missing_requirements: missing,
+    })
+}
+
 pub async fn list_first_banner_drafts_for_shop(
     pool: &PgPool,
     tenant_id: TenantId,
