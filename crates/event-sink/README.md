@@ -12,6 +12,12 @@ ARCHIVE_DIR=./data/archive \
   cargo run -p sc-event-sink
 ```
 
+The same role runs through the single `merchant` binary, with an identical startup path:
+
+```sh
+cargo run -p merchant -- serve --role event-sink
+```
+
 ## How to test
 
 ```sh

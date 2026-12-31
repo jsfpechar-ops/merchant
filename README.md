@@ -30,6 +30,7 @@ The rules for writing code are in [`AGENTS.md`](AGENTS.md).
 | `crates/analytics` | ClickHouse client, versioned schema migrations (`events`, `agg_hourly`, `agg_hourly_mv`) |
 | `crates/telemetry` | Unified `tracing` + OpenTelemetry OTLP (traces/metrics/logs) + optional Sentry + pipeline metrics |
 | `crates/api`, `crates/workers` | Control-plane API and background worker service scaffolding (Steps 3–5) |
+| `crates/merchant` | Single release launcher (`merchant serve --role <api\|collector\|event-sink\|workers>`) |
 | `crates/shoptet`, `crates/shopify`, `crates/web-embed` | Platform connector crates behind `sc-core` traits |
 | `crates/actions` | Typed action registry, policy engine with non-overridable hard limits, append-only change log, undo |
 | `crates/ai` | Provider-agnostic EU AI interface, model routing, per-shop budget guard, graceful degradation |
@@ -51,6 +52,9 @@ make migrate     # applies Postgres RLS and ClickHouse migrations
 make run-all     # starts collector (:8081), event-sink, api (:8080), workers
 make load-test   # sends 10,000 events (5% duplicated) to POST /v1/e
 ```
+
+Each role also runs through the single `merchant` binary: `merchant serve --role <api|collector|event-sink|workers>`
+(see `crates/merchant/README.md`).
 
 ## Status
 

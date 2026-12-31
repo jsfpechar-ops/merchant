@@ -20,6 +20,7 @@ members = [
     "crates/shopify",
     "crates/web-embed",
     "crates/decision",
+    "crates/merchant",
     "bench/collector-load",
     "bench/decision-load",
 ]
