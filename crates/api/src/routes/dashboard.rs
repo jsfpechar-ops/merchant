@@ -10,7 +10,7 @@ use crate::routes::{
 };
 use crate::templates::{
     CampaignTableRow, CampaignTransition, CampaignsTemplate, EmbedTemplate, LineItemOption,
-    LineItemsTemplate, PlacementsTemplate, ShopsTemplate, WizardTemplate,
+    LineItemsTemplate, PlacementsTemplate, ShopsTemplate, SponsorOption, WizardTemplate,
 };
 use crate::{format_money, render, ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use sc_core::ad_rules::{validate_goal_pacing, validate_safe_href, validate_sponsor_transparency};
 use sc_core::state_machines::CampaignEvent;
-use sc_db::repos::{campaigns, line_items, placements, shops};
+use sc_db::repos::{campaigns, line_items, placements, shops, sponsors};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -392,12 +392,45 @@ pub async fn campaigns(State(state): State<AppState>, ctx: AuthContext) -> ApiRe
             .map_err(|error| ApiError::internal("list campaigns", error))?,
     };
 
+    let sponsor_choices = if ctx.can_write() {
+        let sponsor_rows = sponsors::list_sponsors(&state.pool, ctx.tenant_id)
+            .await
+            .map_err(|error| ApiError::internal("list sponsors", error))?;
+        sponsor_options(&sponsor_rows, &shops)
+    } else {
+        Vec::new()
+    };
+
     render(CampaignsTemplate {
         nav: nav(&ctx, &shops, "campaigns"),
         rows: campaign_table_rows(&rows, ctx.can_write()),
         shops: shop_options(&shops, None),
+        sponsors: sponsor_choices,
+        can_write: ctx.can_write(),
         error: String::new(),
     })
+}
+
+/// Labels a sponsor with its shop, so a merchant with several shops can tell two "Acme" sponsors
+/// apart before linking a campaign to one of them.
+fn sponsor_options(
+    sponsor_rows: &[sponsors::SponsorRow],
+    shop_rows: &[shops::ShopRow],
+) -> Vec<SponsorOption> {
+    sponsor_rows
+        .iter()
+        .map(|sponsor| {
+            let shop_label = shop_rows
+                .iter()
+                .find(|shop| shop.id == sponsor.shop_id)
+                .map(|shop| shop.external_id.clone())
+                .unwrap_or_else(|| format!("shop {}", sponsor.shop_id));
+            SponsorOption {
+                id: sponsor.id,
+                label: format!("{} ({})", sponsor.name, shop_label),
+            }
+        })
+        .collect()
 }
 
 /// The campaign events a merchant may trigger from the table, paired with their button label. System
@@ -463,6 +496,7 @@ pub struct ValidCampaign {
     pub advertiser_name: String,
     pub payer_name: String,
     pub href: String,
+    pub sponsor_id: Option<i64>,
 }
 
 pub fn validate_campaign_input(form: &CampaignForm) -> ApiResult<ValidCampaign> {
@@ -488,6 +522,17 @@ pub fn validate_campaign_input(form: &CampaignForm) -> ApiResult<ValidCampaign> 
         ));
     }
 
+    let sponsor_id =
+        parse_optional_i64(form.sponsor_id.as_deref(), "sponsor_id").map_err(bad_field)?;
+    if sponsor_id.is_some_and(|id| id <= 0) {
+        return Err(ApiError::unprocessable("sponsor_id must be positive"));
+    }
+    if kind == "house" && sponsor_id.is_some() {
+        return Err(ApiError::unprocessable(
+            "house campaigns cannot link a sponsor; clear the sponsor or choose a sponsor campaign",
+        ));
+    }
+
     let overall_goal =
         parse_optional_u64(form.overall_goal.as_deref(), "overall_goal").map_err(bad_field)?;
     let daily_goal =
@@ -497,10 +542,24 @@ pub fn validate_campaign_input(form: &CampaignForm) -> ApiResult<ValidCampaign> 
     validate_goal_pacing(overall_goal, daily_goal, paced)
         .map_err(|error| ApiError::unprocessable(error.to_string()))?;
 
-    let advertiser_name = form.advertiser_name.clone().unwrap_or_default();
-    let payer_name = form.payer_name.clone().unwrap_or_default();
-    validate_sponsor_transparency(kind == "sponsor", &advertiser_name, &payer_name)
-        .map_err(|error| ApiError::unprocessable(error.to_string()))?;
+    let advertiser_name = form
+        .advertiser_name
+        .clone()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let payer_name = form
+        .payer_name
+        .clone()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    validate_sponsor_transparency(
+        kind == "sponsor" && sponsor_id.is_none(),
+        &advertiser_name,
+        &payer_name,
+    )
+    .map_err(|error| ApiError::unprocessable(error.to_string()))?;
 
     let href = form.href.clone().unwrap_or_default().trim().to_string();
     if !href.is_empty() {
@@ -542,6 +601,7 @@ pub fn validate_campaign_input(form: &CampaignForm) -> ApiResult<ValidCampaign> 
         advertiser_name,
         payer_name,
         href,
+        sponsor_id,
     })
 }
 
@@ -575,25 +635,89 @@ pub async fn create_campaign(
     )
     .await?;
 
-    let campaign_id = campaigns::create_campaign(
-        &state.pool,
-        ctx.tenant_id,
-        &campaigns::NewCampaign {
-            shop_id: valid.shop_id,
-            sponsor_id: None,
-            name: valid.name.clone(),
-            kind: valid.kind.clone(),
-            pricing_model: valid.pricing_model.clone(),
-            budget_minor: valid.budget_minor,
-            unit_rate_minor: valid.unit_rate_minor,
-            currency: valid.currency.clone(),
-            overall_goal: valid.overall_goal.and_then(|goal| i64::try_from(goal).ok()),
-            daily_goal: valid.daily_goal.and_then(|goal| i64::try_from(goal).ok()),
-            paced: valid.paced,
-        },
-    )
-    .await
-    .map_err(|error| ApiError::internal("create campaign", error))?;
+    let new_campaign = campaigns::NewCampaign {
+        shop_id: valid.shop_id,
+        sponsor_id: None,
+        name: valid.name.clone(),
+        kind: valid.kind.clone(),
+        pricing_model: valid.pricing_model.clone(),
+        budget_minor: valid.budget_minor,
+        unit_rate_minor: valid.unit_rate_minor,
+        currency: valid.currency.clone(),
+        overall_goal: valid.overall_goal.and_then(|goal| i64::try_from(goal).ok()),
+        daily_goal: valid.daily_goal.and_then(|goal| i64::try_from(goal).ok()),
+        paced: valid.paced,
+    };
+
+    let (campaign_id, resolved_sponsor_id, resolved_advertiser_name, resolved_payer_name) =
+        match (valid.kind.as_str(), valid.sponsor_id) {
+            ("house", None) => {
+                let campaign_id =
+                    campaigns::create_campaign(&state.pool, ctx.tenant_id, &new_campaign)
+                        .await
+                        .map_err(|error| ApiError::internal("create campaign", error))?;
+                (
+                    campaign_id,
+                    None,
+                    valid.advertiser_name.clone(),
+                    valid.payer_name.clone(),
+                )
+            }
+            ("sponsor", Some(sponsor_id)) => {
+                let created = campaigns::create_campaign_with_existing_sponsor(
+                    &state.pool,
+                    ctx.tenant_id,
+                    sponsor_id,
+                    &new_campaign,
+                )
+                .await
+                .map_err(|error| match error {
+                    campaigns::SponsoredCampaignError::SponsorNotFound => {
+                        ApiError::not_found("sponsor not found")
+                    }
+                    campaigns::SponsoredCampaignError::SponsorMissingDisclosure => {
+                        ApiError::unprocessable(
+                            "selected sponsor must have valid advertiser and payer disclosure",
+                        )
+                    }
+                    campaigns::SponsoredCampaignError::Db(error) => {
+                        ApiError::internal("create campaign", error)
+                    }
+                })?;
+                (
+                    created.campaign_id,
+                    Some(created.sponsor.id),
+                    created.sponsor.advertiser_name,
+                    created.sponsor.payer_name,
+                )
+            }
+            ("sponsor", None) => {
+                let created = campaigns::create_campaign_with_new_sponsor(
+                    &state.pool,
+                    ctx.tenant_id,
+                    &sponsors::NewSponsor {
+                        shop_id: valid.shop_id,
+                        name: valid.advertiser_name.clone(),
+                        advertiser_name: valid.advertiser_name.clone(),
+                        payer_name: valid.payer_name.clone(),
+                    },
+                    &new_campaign,
+                )
+                .await
+                .map_err(|error| ApiError::internal("create campaign", error))?;
+                (
+                    created.campaign_id,
+                    Some(created.sponsor.id),
+                    created.sponsor.advertiser_name,
+                    created.sponsor.payer_name,
+                )
+            }
+            _ => {
+                return Err(ApiError::unprocessable(
+                    "sponsor link does not match the campaign kind",
+                ))
+            }
+        };
 
     record_audit(
         &state,
@@ -603,12 +727,13 @@ pub async fn create_campaign(
         &json!({
             "campaign_id": campaign_id,
             "kind": valid.kind,
+            "sponsor_id": resolved_sponsor_id,
             "unit_rate_minor": valid.unit_rate_minor,
             "overall_goal": valid.overall_goal,
             "daily_goal": valid.daily_goal,
             "paced": valid.paced,
-            "advertiser_name": valid.advertiser_name,
-            "payer_name": valid.payer_name,
+            "advertiser_name": resolved_advertiser_name,
+            "payer_name": resolved_payer_name,
             "href": valid.href,
         }),
     )
@@ -877,6 +1002,7 @@ mod tests {
             advertiser_name: None,
             payer_name: None,
             href: None,
+            sponsor_id: None,
         };
         for (field, value) in overrides {
             let owned = Some(value.to_string());
@@ -894,6 +1020,7 @@ mod tests {
                 "advertiser_name" => form.advertiser_name = owned,
                 "payer_name" => form.payer_name = owned,
                 "href" => form.href = owned,
+                "sponsor_id" => form.sponsor_id = owned,
                 _ => {}
             }
         }
@@ -1023,6 +1150,8 @@ mod tests {
             nav: nav_for("owner", "campaigns"),
             rows: campaign_table_rows(&rows, true),
             shops: Vec::new(),
+            sponsors: Vec::new(),
+            can_write: true,
             error: String::new(),
         }
         .render()
@@ -1036,6 +1165,8 @@ mod tests {
             nav: nav_for("viewer", "campaigns"),
             rows: campaign_table_rows(&rows, false),
             shops: Vec::new(),
+            sponsors: Vec::new(),
+            can_write: false,
             error: String::new(),
         }
         .render()
@@ -1074,5 +1205,150 @@ mod tests {
                 "the format select is missing {name}"
             );
         }
+    }
+
+    fn status_of(result: ApiResult<ValidCampaign>) -> axum::http::StatusCode {
+        result.expect_err("validation must fail").status
+    }
+
+    #[test]
+    fn a_house_campaign_may_not_link_a_sponsor() {
+        let blank = validate_campaign_input(&campaign_form(&[("sponsor_id", "")]))
+            .expect("a blank sponsor is a house campaign");
+        assert_eq!(blank.sponsor_id, None);
+
+        assert_eq!(
+            status_of(validate_campaign_input(&campaign_form(&[(
+                "sponsor_id",
+                "7"
+            )]))),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[test]
+    fn a_linked_sponsor_needs_no_names_in_the_form() {
+        let linked =
+            validate_campaign_input(&campaign_form(&[("kind", "sponsor"), ("sponsor_id", "7")]))
+                .expect("the stored sponsor carries the disclosure");
+        assert_eq!(linked.sponsor_id, Some(7));
+    }
+
+    #[test]
+    fn a_new_sponsor_needs_a_trimmed_advertiser_and_payer() {
+        let created = validate_campaign_input(&campaign_form(&[
+            ("kind", "sponsor"),
+            ("advertiser_name", "  Acme  "),
+            ("payer_name", "Acme Media"),
+        ]))
+        .expect("trimmed names are a complete disclosure");
+        assert_eq!(created.sponsor_id, None);
+        assert_eq!(created.advertiser_name, "Acme");
+
+        for overrides in [
+            vec![
+                ("kind", "sponsor"),
+                ("advertiser_name", "   "),
+                ("payer_name", "Acme Media"),
+            ],
+            vec![
+                ("kind", "sponsor"),
+                ("advertiser_name", "Acme"),
+                ("payer_name", ""),
+            ],
+            vec![("kind", "sponsor"), ("sponsor_id", "")],
+        ] {
+            assert_eq!(
+                status_of(validate_campaign_input(&campaign_form(&overrides))),
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "a new sponsor with incomplete disclosure must be refused: {overrides:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_sponsor_id_is_a_bad_request() {
+        assert_eq!(
+            status_of(validate_campaign_input(&campaign_form(&[(
+                "sponsor_id",
+                "abc"
+            )]))),
+            axum::http::StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn a_zero_or_negative_sponsor_id_is_unprocessable() {
+        for raw in ["0", "-5"] {
+            assert_eq!(
+                status_of(validate_campaign_input(&campaign_form(&[
+                    ("kind", "sponsor"),
+                    ("sponsor_id", raw),
+                ]))),
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "sponsor_id {raw} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn sponsor_labels_carry_the_sponsor_name_and_its_shop() {
+        let shops = vec![shops::ShopRow {
+            id: 4,
+            tenant_id: 1,
+            platform: "shoptet".to_string(),
+            external_id: "eshop-1".to_string(),
+            time_zone: "Europe/Prague".to_string(),
+            currency: "CZK".to_string(),
+            kill_switch: false,
+        }];
+        let sponsor = |id: i64, shop_id: i64| sponsors::SponsorRow {
+            id,
+            tenant_id: 1,
+            shop_id,
+            name: "Acme".to_string(),
+            advertiser_name: "Acme".to_string(),
+            payer_name: "Acme Media".to_string(),
+        };
+
+        let labels = sponsor_options(&[sponsor(3, 4), sponsor(5, 99)], &shops);
+        assert_eq!(labels[0].id, 3);
+        assert_eq!(labels[0].label, "Acme (eshop-1)");
+        assert_eq!(labels[1].label, "Acme (shop 99)");
+    }
+
+    #[test]
+    fn the_sponsor_select_is_offered_only_to_writers() {
+        let sponsors = vec![SponsorOption {
+            id: 9,
+            label: "Acme (eshop-1)".to_string(),
+        }];
+
+        let owner_html = CampaignsTemplate {
+            nav: nav_for("owner", "campaigns"),
+            rows: Vec::new(),
+            shops: Vec::new(),
+            sponsors: sponsors.clone(),
+            can_write: true,
+            error: String::new(),
+        }
+        .render()
+        .expect("render owner campaigns page");
+        assert!(owner_html.contains("action=\"/campaigns\""));
+        assert!(owner_html.contains("name=\"sponsor_id\""));
+        assert!(owner_html.contains("<option value=\"9\">Acme (eshop-1)</option>"));
+
+        let sponsor_html = CampaignsTemplate {
+            nav: nav_for("sponsor", "campaigns"),
+            rows: Vec::new(),
+            shops: Vec::new(),
+            sponsors: Vec::new(),
+            can_write: false,
+            error: String::new(),
+        }
+        .render()
+        .expect("render sponsor campaigns page");
+        assert!(!sponsor_html.contains("action=\"/campaigns\""));
+        assert!(!sponsor_html.contains("name=\"sponsor_id\""));
     }
 }

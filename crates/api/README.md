@@ -13,7 +13,7 @@ and streamed CSV/XLSX exports over the `sc-db` repositories and the `sc-analytic
 | `GET`/`POST` | `/shops`, `/shops/{id}/kill-switch` | List/create shops, toggle the kill switch and request a publish |
 | `GET`/`POST` | `/placements` | List/create placements |
 | `GET` | `/dashboard/shops/{id}/embed` (legacy alias `/shops/{id}/embed`) | Tenant-scoped HTML/PHP, WordPress/WooCommerce, verified-order and visual-picker install snippets |
-| `GET`/`POST` | `/campaigns`, `/campaigns/{id}/transition` | Campaigns with Equativ guardrails and DSA sponsor fields |
+| `GET`/`POST` | `/campaigns`, `/campaigns/{id}/transition` | Campaigns with Equativ guardrails, DSA sponsor disclosure, and links to an existing sponsor of the same shop |
 | `GET`/`POST` | `/campaigns/{id}/line-items` | Line items (tier 1–4, targeting) |
 | `GET`/`POST` | `/creatives`, `/media/upload`, `/media/{hash}` | Banner builder with magic-byte checked images |
 | `GET`/`POST` | `/publishes`, `/shops/{id}/publish`, `/publishes/{id}/rollback` | Publish history, requests and rollback |

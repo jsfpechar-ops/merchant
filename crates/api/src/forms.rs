@@ -111,6 +111,8 @@ pub struct CampaignForm {
     pub payer_name: Option<String>,
     #[serde(default)]
     pub href: Option<String>,
+    #[serde(default)]
+    pub sponsor_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
