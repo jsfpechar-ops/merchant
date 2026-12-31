@@ -34,6 +34,14 @@ with no campaign detail, is returned as `Ok(false)` and never touched. Use
 `list_campaign_usage_snapshots_for_day` and `list_campaign_usage_snapshots_for_campaign` to read the
 detail; legacy days return an empty list.
 
+Each per-campaign `billing_ledger` charge carries `campaign_id` and `billing_day` (`0025_`) and the
+reference `usage:{shop}-{sponsor}-c{campaign}-{day}`, so a campaign's charges sum to its sponsor-day
+spend. Late SIVT credits for a campaign use `campaign_late_ivt_reference` (`late-ivt:...-v{rule}`) via
+`append_campaign_ledger_credit`; legacy sponsor-level credits keep `campaign_id` and `billing_day` NULL.
+`list_ledger_entries_for_period` reads the entries whose `billing_day` (or UTC `created_at` date for
+legacy rows) falls inside a closed invoice period, and `get_invoice_for_period` looks up an existing
+invoice for that sponsor and period so repeat generation returns it unchanged.
+
 ## Postgres roles (P0-01)
 
 Production uses two separate Postgres identities:

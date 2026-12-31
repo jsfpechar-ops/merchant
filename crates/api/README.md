@@ -27,6 +27,8 @@ and streamed CSV/XLSX exports over the `sc-db` repositories and the `sc-analytic
 | `GET` | `/connectors/shoptet/callback` | Constant-time `state` check, token exchange (never inside a transaction), `ShopInfo`/domains, webhook registration, `303` to `/shops` |
 | `POST` | `/v1/webhooks/shoptet` | HMAC-verified platform webhooks, including `addon:uninstall` teardown |
 | `POST` | `/v1/webhooks/stripe` | Signature-verified Checkout and subscription events, applied idempotently |
+| `POST` | `/invoices/generate` | Owner/admin only (`403` for other sessions). Issues one invoice per shop, sponsor and period from the ledger entries whose billing day falls inside that period; returns the existing invoice unchanged if one exists. `422` for an empty period or one that mixes currencies |
+| `GET` | `/invoices/{id}`, `/invoices/{id}/export.csv` | Issued invoice with its lines (charges and credits, each with campaign and billing day when present) in HTML or `csv_rfc`; another sponsor's invoice answers `404` |
 
 ## Security invariants
 

@@ -87,6 +87,10 @@ pub struct LedgerRow {
     pub tenant_id: i64,
     pub shop_id: i64,
     pub sponsor_id: Option<i64>,
+    /// `NULL` for legacy sponsor-level entries written before `0025_`.
+    pub campaign_id: Option<i64>,
+    /// `NULL` for legacy sponsor-level entries written before `0025_`.
+    pub billing_day: Option<NaiveDate>,
     pub entry_type: String,
     pub amount_minor: i64,
     pub currency: String,
@@ -130,6 +134,36 @@ fn usage_reference(shop_id: i64, sponsor_id: i64, billing_day: NaiveDate) -> Str
 
 fn reference_for(input: &CloseSponsorDayInput) -> String {
     usage_reference(input.shop_id, input.sponsor_id, input.billing_day)
+}
+
+/// The deterministic reference of one campaign's charge for one frozen day.
+///
+/// Unique per `(shop, sponsor, campaign, day)`, which is what `billing_ledger_charge_reference_once`
+/// (`0025_`) relies on to make a repeated freeze unable to bill the same campaign-day twice.
+pub fn campaign_usage_reference(
+    shop_id: i64,
+    sponsor_id: i64,
+    campaign_id: i64,
+    billing_day: NaiveDate,
+) -> String {
+    format!(
+        "usage:{shop_id}-{sponsor_id}-c{campaign_id}-{}",
+        billing_day.format("%Y-%m-%d")
+    )
+}
+
+/// The deterministic reference of a late-IVT credit for one campaign's frozen day.
+pub fn campaign_late_ivt_reference(
+    shop_id: i64,
+    sponsor_id: i64,
+    campaign_id: i64,
+    billing_day: NaiveDate,
+    rule_version: u32,
+) -> String {
+    format!(
+        "late-ivt:{shop_id}-{sponsor_id}-c{campaign_id}-{}-v{rule_version}",
+        billing_day.format("%Y-%m-%d")
+    )
 }
 
 /// Atomically freezes a daily `usage_snapshots` row (`ON CONFLICT DO NOTHING`, so a re-run can
@@ -323,6 +357,7 @@ pub async fn freeze_sponsor_day_with_campaigns(
     let mut viewables_total = input.unpriced_viewables;
     let mut clicks_total = input.unpriced_clicks;
     let mut spend_total: i64 = 0;
+    let mut billed_charges: Vec<(i64, i64)> = Vec::new();
 
     for campaign in campaigns {
         let (budget_minor, persisted_currency) =
@@ -397,6 +432,9 @@ pub async fn freeze_sponsor_day_with_campaigns(
         spend_total = spend_total
             .checked_add(billed_gross_minor)
             .context("sponsor-day spend overflows i64 minor units")?;
+        if billed_gross_minor > 0 {
+            billed_charges.push((campaign.campaign_id, billed_gross_minor));
+        }
     }
 
     let snapshot_id: Option<i64> = sqlx::query_scalar(
@@ -423,26 +461,33 @@ pub async fn freeze_sponsor_day_with_campaigns(
         anyhow::bail!("sponsor-day snapshot appeared while its campaigns were locked");
     };
 
-    if spend_total > 0 {
+    for (campaign_id, billed_gross_minor) in billed_charges {
         sqlx::query(
             "INSERT INTO billing_ledger \
-             (tenant_id, shop_id, sponsor_id, entry_type, amount_minor, currency, reference_id, note) \
-             VALUES ($1, $2, $3, 'charge', $4, $5, $6, $7)",
+             (tenant_id, shop_id, sponsor_id, campaign_id, billing_day, entry_type, amount_minor, \
+              currency, reference_id, note) \
+             VALUES ($1, $2, $3, $4, $5, 'charge', $6, $7, $8, $9)",
         )
         .bind(tenant_id.as_i64())
         .bind(input.shop_id)
         .bind(input.sponsor_id)
-        .bind(spend_total)
+        .bind(campaign_id)
+        .bind(input.billing_day)
+        .bind(billed_gross_minor)
         .bind(&currency)
-        .bind(usage_reference(
+        .bind(campaign_usage_reference(
             input.shop_id,
             input.sponsor_id,
+            campaign_id,
             input.billing_day,
         ))
-        .bind(format!("usage snapshot {snapshot_id}"))
+        .bind(format!(
+            "campaign {campaign_id} usage on {} (snapshot {snapshot_id})",
+            input.billing_day
+        ))
         .execute(&mut *tx)
         .await
-        .context("append billing ledger charge")?;
+        .context("append a campaign billing ledger charge")?;
     }
 
     tx.commit()
@@ -541,6 +586,65 @@ pub async fn append_ledger_credit(
     reference_id: &str,
     note: &str,
 ) -> anyhow::Result<i64> {
+    append_credit_entry(
+        pool,
+        tenant_id,
+        shop_id,
+        sponsor_id,
+        None,
+        None,
+        amount_minor,
+        currency,
+        reference_id,
+        note,
+    )
+    .await
+}
+
+/// Appends a campaign-level `credit` for one campaign's frozen day, so the correction is capped and
+/// itemised against the campaign that was actually billed. Idempotent exactly like
+/// [`append_ledger_credit`].
+#[allow(clippy::too_many_arguments)]
+pub async fn append_campaign_ledger_credit(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+    campaign_id: i64,
+    billing_day: NaiveDate,
+    amount_minor: i64,
+    currency: &str,
+    reference_id: &str,
+    note: &str,
+) -> anyhow::Result<i64> {
+    append_credit_entry(
+        pool,
+        tenant_id,
+        shop_id,
+        sponsor_id,
+        Some(campaign_id),
+        Some(billing_day),
+        amount_minor,
+        currency,
+        reference_id,
+        note,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_credit_entry(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+    campaign_id: Option<i64>,
+    billing_day: Option<NaiveDate>,
+    amount_minor: i64,
+    currency: &str,
+    reference_id: &str,
+    note: &str,
+) -> anyhow::Result<i64> {
     if amount_minor <= 0 {
         anyhow::bail!("a credit must be a positive amount in minor units");
     }
@@ -555,14 +659,17 @@ pub async fn append_ledger_credit(
     let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
     let inserted: Option<i64> = sqlx::query_scalar(
         "INSERT INTO billing_ledger \
-         (tenant_id, shop_id, sponsor_id, entry_type, amount_minor, currency, reference_id, note) \
-         VALUES ($1, $2, $3, 'credit', $4, $5, $6, $7) \
+         (tenant_id, shop_id, sponsor_id, campaign_id, billing_day, entry_type, amount_minor, \
+          currency, reference_id, note) \
+         VALUES ($1, $2, $3, $4, $5, 'credit', $6, $7, $8, $9) \
          ON CONFLICT (tenant_id, reference_id) WHERE entry_type = 'credit' DO NOTHING \
          RETURNING id",
     )
     .bind(tenant_id.as_i64())
     .bind(shop_id)
     .bind(sponsor_id)
+    .bind(campaign_id)
+    .bind(billing_day)
     .bind(amount_minor)
     .bind(&currency)
     .bind(reference_id)
@@ -679,8 +786,8 @@ pub async fn list_ledger_entries(
 ) -> anyhow::Result<Vec<LedgerRow>> {
     let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
     let rows = sqlx::query_as::<_, LedgerRow>(
-        "SELECT id, tenant_id, shop_id, sponsor_id, entry_type, amount_minor, currency, \
-         reference_id, note FROM billing_ledger \
+        "SELECT id, tenant_id, shop_id, sponsor_id, campaign_id, billing_day, entry_type, \
+         amount_minor, currency, reference_id, note FROM billing_ledger \
          WHERE tenant_id = $1 AND shop_id = $2 ORDER BY id",
     )
     .bind(tenant_id.as_i64())
@@ -689,6 +796,47 @@ pub async fn list_ledger_entries(
     .await
     .context("list billing ledger entries")?;
     tx.commit().await.context("commit list ledger")?;
+    Ok(rows)
+}
+
+/// Charges and credits of one sponsor whose billing day falls in `[period_start, period_end]`.
+///
+/// Legacy rows without a `billing_day` are placed by their UTC creation date, so a period never
+/// misses or double-counts a pre-`0025_` entry. Ordered by day then id so an invoice's lines are
+/// stable across re-renders.
+pub async fn list_ledger_entries_for_period(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+) -> anyhow::Result<Vec<LedgerRow>> {
+    if period_end < period_start {
+        anyhow::bail!("a ledger period must end on or after it starts");
+    }
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let rows = sqlx::query_as::<_, LedgerRow>(
+        "SELECT id, tenant_id, shop_id, sponsor_id, campaign_id, billing_day, entry_type, \
+         amount_minor, currency, reference_id, note \
+         FROM billing_ledger \
+         WHERE tenant_id = $1 \
+           AND shop_id = $2 \
+           AND sponsor_id = $3 \
+           AND entry_type IN ('charge', 'credit') \
+           AND COALESCE(billing_day, (created_at AT TIME ZONE 'UTC')::date) >= $4 \
+           AND COALESCE(billing_day, (created_at AT TIME ZONE 'UTC')::date) <= $5 \
+         ORDER BY COALESCE(billing_day, (created_at AT TIME ZONE 'UTC')::date), id",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(sponsor_id)
+    .bind(period_start)
+    .bind(period_end)
+    .fetch_all(&mut *tx)
+    .await
+    .context("list billing ledger entries for a period")?;
+    tx.commit().await.context("commit ledger period read")?;
     Ok(rows)
 }
 
@@ -775,6 +923,31 @@ mod tests {
         assert_eq!(first, late_ivt_reference(2, 3, day, 1));
         assert_ne!(first, late_ivt_reference(2, 3, day, 2));
         assert_ne!(first, late_ivt_reference(2, 4, day, 1));
+    }
+
+    #[test]
+    fn campaign_references_are_deterministic_and_unique_per_campaign_day() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).expect("date");
+        let charge = campaign_usage_reference(2, 3, 10, day);
+        assert_eq!(charge, "usage:2-3-c10-2026-12-14");
+        assert_eq!(charge, campaign_usage_reference(2, 3, 10, day));
+        assert_ne!(charge, campaign_usage_reference(2, 3, 11, day));
+        assert_ne!(
+            charge,
+            campaign_usage_reference(2, 3, 10, day.succ_opt().expect("next"))
+        );
+        assert_ne!(
+            charge,
+            usage_reference(2, 3, day),
+            "a campaign charge never collides with the legacy sponsor-day charge"
+        );
+
+        let late = campaign_late_ivt_reference(2, 3, 10, day, 1);
+        assert_eq!(late, "late-ivt:2-3-c10-2026-12-14-v1");
+        assert_eq!(late, campaign_late_ivt_reference(2, 3, 10, day, 1));
+        assert_ne!(late, campaign_late_ivt_reference(2, 3, 10, day, 2));
+        assert_ne!(late, campaign_late_ivt_reference(2, 3, 11, day, 1));
+        assert_ne!(late, late_ivt_reference(2, 3, day, 1));
     }
 
     #[test]
