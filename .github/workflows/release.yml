@@ -1,10 +1,13 @@
 name: release
 
-# Builds the five service images plus the commit-matched sc-migrate-ch migration image, pushes them
-# to GHCR by digest, generates SPDX SBOMs, signs every image with keyless cosign, then deploys the
-# application tier: staging automatically, production only after the `production` environment
-# approves it. The app play runs the ClickHouse migrate-and-verify gate (P0-03) before any app
-# service image is switched, so a missing or failed migration stops the release before app restart.
+# Builds the single `merchant` image (`sc_deploy_mode: combined`) alongside the five per-role service
+# images and the commit-matched sc-migrate-ch migration image, pushes them to GHCR by digest,
+# generates SPDX SBOMs, signs every image with keyless cosign, then deploys the application tier:
+# staging automatically, production only after the `production` environment approves it. The per-role
+# images are kept on purpose so `sc_deploy_mode: separate` can roll back on the same digests. The app
+# play runs the schema gates before any app service image is switched: `merchant migrate pg` and
+# `merchant migrate ch` in combined mode, `migrate-ch` in separate mode. A missing or failed migration
+# stops the release before app restart.
 #
 # Policy: only GitHub-owned actions (actions/*) are used, and every third-party CLI is downloaded
 # inside a run: step and verified against a pinned SHA-256. Third-party actions fail at startup
@@ -46,6 +49,8 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          - service: merchant
+            dockerfile: deploy/docker/Dockerfile.merchant
           - service: collector
             dockerfile: deploy/docker/Dockerfile.collector
           - service: event-sink
