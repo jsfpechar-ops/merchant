@@ -196,6 +196,8 @@ pub struct CampaignsTemplate {
     pub nav: Nav,
     pub rows: Vec<CampaignTableRow>,
     pub shops: Vec<ShopOption>,
+    pub sponsors: Vec<SponsorOption>,
+    pub can_write: bool,
     pub error: String,
 }
 

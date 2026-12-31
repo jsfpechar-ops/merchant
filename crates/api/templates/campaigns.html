@@ -3,6 +3,7 @@
 {% block content %}
 <h1>Campaigns</h1>
 {% if !error.is_empty() %}<div class="error">{{ error }}</div>{% endif %}
+{% if can_write %}
 <div class="card">
   <h2>New campaign</h2>
   <form method="post" action="/campaigns">
@@ -11,6 +12,12 @@
       <div><label for="shop_id">Shop</label>
         <select id="shop_id" name="shop_id" required>
           {% for shop in shops %}<option value="{{ shop.id }}">{{ shop.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="sponsor_id">Sponsor</label>
+        <select id="sponsor_id" name="sponsor_id">
+          <option value="">New sponsor (use advertiser &amp; payer below)</option>
+          {% for sponsor in sponsors %}<option value="{{ sponsor.id }}">{{ sponsor.label }}</option>{% endfor %}
         </select>
       </div>
       <div><label for="kind">Kind</label>
@@ -33,6 +40,7 @@
     <p class="actions"><button type="submit">Create campaign</button></p>
   </form>
 </div>
+{% endif %}
 {% if rows.is_empty() %}<p class="hint">No campaigns yet.</p>{% else %}
 <table>
   <thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>Pricing</th><th>Budget</th><th>State</th><th>Actions</th></tr></thead>

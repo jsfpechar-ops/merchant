@@ -102,6 +102,66 @@ pub async fn get_sponsor(
     Ok(row)
 }
 
+#[derive(Debug, Clone)]
+pub struct NewSponsor {
+    pub shop_id: i64,
+    pub name: String,
+    pub advertiser_name: String,
+    pub payer_name: String,
+}
+
+/// A sponsor must belong to the campaign's shop as well as the tenant. Missing, other-shop and
+/// other-tenant ids all return `None`, so callers can answer them identically.
+pub async fn get_sponsor_for_shop_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: TenantId,
+    shop_id: i64,
+    sponsor_id: i64,
+) -> anyhow::Result<Option<SponsorRow>> {
+    let row = sqlx::query_as::<_, SponsorRow>(
+        "SELECT id, tenant_id, shop_id, name, advertiser_name, payer_name FROM sponsors \
+         WHERE tenant_id = $1 AND shop_id = $2 AND id = $3",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(shop_id)
+    .bind(sponsor_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .context("get sponsor for shop")?;
+    Ok(row)
+}
+
+pub async fn create_sponsor_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: TenantId,
+    new_sponsor: &NewSponsor,
+) -> anyhow::Result<i64> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO sponsors (tenant_id, shop_id, name, advertiser_name, payer_name) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(tenant_id.as_i64())
+    .bind(new_sponsor.shop_id)
+    .bind(&new_sponsor.name)
+    .bind(&new_sponsor.advertiser_name)
+    .bind(&new_sponsor.payer_name)
+    .fetch_one(&mut **tx)
+    .await
+    .context("create sponsor")?;
+    Ok(id)
+}
+
+pub async fn create_sponsor(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    new_sponsor: &NewSponsor,
+) -> anyhow::Result<i64> {
+    let mut tx = crate::begin_tenant_tx(pool, tenant_id).await?;
+    let id = create_sponsor_in_tx(&mut tx, tenant_id, new_sponsor).await?;
+    tx.commit().await.context("commit create sponsor")?;
+    Ok(id)
+}
+
 pub async fn create_share_link(
     pool: &PgPool,
     tenant_id: TenantId,
