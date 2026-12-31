@@ -9,7 +9,10 @@ use sc_core::event::{
 };
 use sc_core::limits::BILLING_DAY_CLOSE_DELAY;
 use sc_core::TenantId;
-use sc_db::repos::billing::{get_usage_snapshot, list_ledger_entries};
+use sc_db::repos::billing::{
+    freeze_daily_usage_snapshot, get_usage_snapshot, list_campaign_usage_snapshots_for_campaign,
+    list_campaign_usage_snapshots_for_day, list_ledger_entries, CloseSponsorDayInput,
+};
 use sc_workers::billing::{
     close_due_days_at, close_due_days_with, due_shop_days, issue_late_ivt_credits_at,
     BillingCloseOptions,
@@ -862,4 +865,349 @@ async fn a_late_sivt_finding_credits_without_touching_the_frozen_snapshot() {
         1,
         "a re-run never double-credits the sponsor"
     );
+}
+
+fn billing_day_ago(days_ago: i64) -> NaiveDate {
+    Utc::now().date_naive() - chrono::Duration::days(days_ago)
+}
+
+fn noon_on(day: NaiveDate) -> DateTime<Utc> {
+    Utc.from_utc_datetime(&day.and_hms_opt(12, 0, 0).expect("valid noon timestamp"))
+}
+
+fn close_instant_for(day: NaiveDate) -> DateTime<Utc> {
+    Utc.from_utc_datetime(
+        &(day + chrono::Duration::days(1))
+            .and_hms_opt(8, 0, 0)
+            .expect("valid close timestamp"),
+    )
+}
+
+fn without_sivt_gate() -> BillingCloseOptions {
+    BillingCloseOptions {
+        require_sivt_complete: false,
+    }
+}
+
+/// One shop with one CZK sponsor and one campaign per `(pricing model, unit rate, budget)` spec, in
+/// creation order.
+async fn seeded_sponsor_campaigns(
+    pool: &PgPool,
+    specs: &[(&str, i64, i64)],
+) -> (TenantId, i64, i64, Vec<i64>) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let tenant_id: i64 =
+        sqlx::query_scalar("INSERT INTO orgs (name, slug) VALUES ($1, $1) RETURNING id")
+            .bind(format!("billing-capped-{suffix}"))
+            .fetch_one(pool)
+            .await
+            .expect("seed org");
+    let tenant = TenantId(tenant_id);
+    let mut tx = sc_db::begin_tenant_tx(pool, tenant)
+        .await
+        .expect("tenant tx");
+    let shop_id: i64 = sqlx::query_scalar(
+        "INSERT INTO shops (tenant_id, platform, external_id, time_zone, currency) \
+         VALUES ($1, 'shoptet', $2, 'Europe/Prague', 'CZK') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(format!("eshop-capped-{suffix}"))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("seed shop");
+    let sponsor_id = seed_sponsor(&mut tx, tenant_id, shop_id, "Capped Sponsor").await;
+
+    let mut campaign_ids = Vec::with_capacity(specs.len());
+    for (index, (model, rate, budget)) in specs.iter().enumerate() {
+        let campaign_id: i64 = sqlx::query_scalar(
+            "INSERT INTO campaigns (tenant_id, shop_id, sponsor_id, name, kind, pricing_model, \
+             unit_rate_minor, budget_minor, currency, state) \
+             VALUES ($1, $2, $3, $4, 'sponsor', $5, $6, $7, 'CZK', 'live') RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(shop_id)
+        .bind(sponsor_id)
+        .bind(format!("Campaign {index}"))
+        .bind(*model)
+        .bind(*rate)
+        .bind(*budget)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("seed capped campaign");
+        campaign_ids.push(campaign_id);
+    }
+    tx.commit().await.expect("commit seed");
+    (tenant, shop_id, sponsor_id, campaign_ids)
+}
+
+async fn publish_valid_viewables(
+    ch: &clickhouse::Client,
+    tenant_id: i64,
+    shop_id: i64,
+    sponsor_id: i64,
+    campaign_id: i64,
+    event_at: DateTime<Utc>,
+    count: usize,
+) {
+    let events: Vec<Event> = (0..count)
+        .map(|_| {
+            billing_event(
+                u64::try_from(tenant_id).expect("tenant u64"),
+                u64::try_from(shop_id).expect("shop u64"),
+                u64::try_from(sponsor_id).expect("sponsor u64"),
+                u64::try_from(campaign_id).expect("campaign u64"),
+                Uuid::now_v7(),
+                EventType::Viewable,
+                event_at,
+            )
+        })
+        .collect();
+    sc_analytics::insert_events_batch(ch, &events, &format!("cap-view-{}", Uuid::now_v7()))
+        .await
+        .expect("insert viewables");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+fn campaign_row(
+    rows: &[sc_db::repos::billing::CampaignUsageSnapshotRow],
+    campaign_id: i64,
+) -> &sc_db::repos::billing::CampaignUsageSnapshotRow {
+    rows.iter()
+        .find(|row| row.campaign_id == campaign_id)
+        .expect("the campaign has a frozen row for this day")
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn a_campaign_is_capped_by_its_own_budget_and_its_idle_sibling_bills_nothing() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) =
+        seeded_sponsor_campaigns(&pool, &[("cpm", 15_000, 10_000), ("cpm", 15_000, 100_000)]).await;
+    let (campaign_a, campaign_b) = (campaigns[0], campaigns[1]);
+
+    let day_one = billing_day_ago(5);
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        campaign_a,
+        noon_on(day_one),
+        1_000,
+    )
+    .await;
+    close_due_days_with(&pool, &ch, close_instant_for(day_one), without_sivt_gate())
+        .await
+        .expect("day one billing close");
+
+    let day_one_rows =
+        list_campaign_usage_snapshots_for_day(&pool, tenant, shop_id, sponsor_id, day_one)
+            .await
+            .expect("campaign rows for day one");
+    assert_eq!(day_one_rows.len(), 2, "both campaigns have a frozen row");
+    let a = campaign_row(&day_one_rows, campaign_a);
+    assert_eq!(a.verified_gross_minor, 15_000);
+    assert_eq!(
+        a.billed_gross_minor, 10_000,
+        "A is capped at its own 10,000 budget"
+    );
+    assert_eq!(a.valid_viewables, 1_000);
+    let b = campaign_row(&day_one_rows, campaign_b);
+    assert_eq!(b.verified_gross_minor, 0);
+    assert_eq!(b.billed_gross_minor, 0);
+    assert_eq!(b.valid_viewables, 0);
+
+    let snapshot = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day_one)
+        .await
+        .expect("get day one snapshot")
+        .expect("day one closes");
+    assert_eq!(snapshot.spend_minor, 10_000);
+    assert_eq!(snapshot.valid_viewables, 1_000);
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    assert_eq!(ledger.len(), 1, "a single charge for the capped day");
+    assert_eq!(ledger[0].entry_type, "charge");
+    assert_eq!(ledger[0].amount_minor, 10_000);
+
+    let day_two = billing_day_ago(4);
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        campaign_a,
+        noon_on(day_two),
+        1_000,
+    )
+    .await;
+    close_due_days_with(&pool, &ch, close_instant_for(day_two), without_sivt_gate())
+        .await
+        .expect("day two billing close");
+
+    let day_two_rows =
+        list_campaign_usage_snapshots_for_day(&pool, tenant, shop_id, sponsor_id, day_two)
+            .await
+            .expect("campaign rows for day two");
+    let a_day_two = campaign_row(&day_two_rows, campaign_a);
+    assert_eq!(
+        a_day_two.valid_viewables, 1_000,
+        "delivery is still recorded"
+    );
+    assert_eq!(a_day_two.verified_gross_minor, 15_000);
+    assert_eq!(a_day_two.billed_gross_minor, 0, "the cap is already spent");
+
+    let snapshot_two = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day_two)
+        .await
+        .expect("get day two snapshot")
+        .expect("day two closes");
+    assert_eq!(snapshot_two.spend_minor, 0);
+    assert_eq!(snapshot_two.valid_viewables, 1_000);
+    let ledger_after = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger after day two");
+    assert_eq!(
+        ledger_after.len(),
+        1,
+        "no new charge is written for a day that bills nothing"
+    );
+
+    let history = list_campaign_usage_snapshots_for_campaign(&pool, tenant, shop_id, campaign_a)
+        .await
+        .expect("campaign A history");
+    assert_eq!(
+        history
+            .iter()
+            .map(|row| row.billed_gross_minor)
+            .collect::<Vec<_>>(),
+        vec![10_000, 0],
+        "A's history is ordered by day and sums to its budget"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn concurrent_and_retried_closes_of_one_capped_day_reconcile_exactly_once() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) =
+        seeded_sponsor_campaigns(&pool, &[("cpm", 15_000, 10_000), ("cpm", 15_000, 100_000)]).await;
+    let (campaign_a, campaign_b) = (campaigns[0], campaigns[1]);
+
+    let day = billing_day_ago(6);
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        campaign_a,
+        noon_on(day),
+        1_000,
+    )
+    .await;
+
+    let close_at = close_instant_for(day);
+    let (first, second) = tokio::join!(
+        close_due_days_with(&pool, &ch, close_at, without_sivt_gate()),
+        close_due_days_with(&pool, &ch, close_at, without_sivt_gate()),
+    );
+    first.expect("first concurrent close");
+    second.expect("second concurrent close");
+    close_due_days_with(&pool, &ch, close_at, without_sivt_gate())
+        .await
+        .expect("sequential retry");
+
+    let rows = list_campaign_usage_snapshots_for_day(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("campaign rows");
+    assert_eq!(rows.len(), 2, "exactly one frozen row per campaign");
+    assert_eq!(campaign_row(&rows, campaign_a).billed_gross_minor, 10_000);
+    assert_eq!(campaign_row(&rows, campaign_b).billed_gross_minor, 0);
+
+    let snapshot = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("get snapshot")
+        .expect("the day closed");
+    assert_eq!(snapshot.spend_minor, 10_000);
+    assert_eq!(snapshot.valid_viewables, 1_000);
+
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    assert_eq!(
+        ledger.len(),
+        1,
+        "one charge despite two racing closes and a retry"
+    );
+    assert_eq!(ledger[0].amount_minor, 10_000);
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn a_legacy_frozen_sponsor_day_keeps_its_snapshot_and_has_no_campaign_detail() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) =
+        seeded_sponsor_campaigns(&pool, &[("cpm", 15_000, 10_000)]).await;
+
+    let day = billing_day_ago(5);
+    assert!(freeze_daily_usage_snapshot(
+        &pool,
+        tenant,
+        &CloseSponsorDayInput {
+            shop_id,
+            sponsor_id,
+            billing_day: day,
+            valid_renders: 3,
+            valid_viewables: 500,
+            confirmed_clicks: 0,
+            spend_minor: 4_000,
+            currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("pre-seed the legacy sponsor-day"));
+    let legacy_before = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("get legacy snapshot")
+        .expect("legacy day exists");
+
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        campaigns[0],
+        noon_on(day),
+        1_000,
+    )
+    .await;
+    let tick = close_due_days_with(&pool, &ch, close_instant_for(day), without_sivt_gate())
+        .await
+        .expect("billing close over a legacy day");
+    assert!(tick.sponsors_already_closed >= 1);
+
+    let legacy_after = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("get legacy snapshot after close")
+        .expect("legacy day still exists");
+    assert_eq!(legacy_after.id, legacy_before.id);
+    assert_eq!(legacy_after.frozen_at, legacy_before.frozen_at);
+    assert_eq!(
+        legacy_after.spend_minor, 4_000,
+        "the legacy total is untouched"
+    );
+    assert_eq!(legacy_after.valid_viewables, 500);
+
+    let detail = list_campaign_usage_snapshots_for_day(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("campaign rows for the legacy day");
+    assert!(detail.is_empty(), "a legacy day has no campaign detail");
+
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    assert_eq!(ledger.len(), 1, "only the legacy charge exists");
+    assert_eq!(ledger[0].amount_minor, 4_000);
 }

@@ -25,6 +25,15 @@ row by external customer/subscription id through `sc_resolve_stripe_subscription
 `SECURITY DEFINER` helper; the repository returns no match for empty identifiers and rejects
 ambiguous matches rather than guessing a tenant.
 
+Daily billing lives in `repos::billing`. `freeze_sponsor_day_with_campaigns` freezes one sponsor-day
+atomically: it locks every campaign of the sponsor on the shop in ID order, writes one immutable
+`campaign_usage_snapshots` row per campaign (`0024_`, `billed_gross_minor` capped at that campaign's own
+`budget_minor` less its prior billed gross), then the sponsor-day `usage_snapshots` rollup and its
+`billing_ledger` charge. A sponsor-day that already has a `usage_snapshots` row, including a legacy day
+with no campaign detail, is returned as `Ok(false)` and never touched. Use
+`list_campaign_usage_snapshots_for_day` and `list_campaign_usage_snapshots_for_campaign` to read the
+detail; legacy days return an empty list.
+
 ## Postgres roles (P0-01)
 
 Production uses two separate Postgres identities:
