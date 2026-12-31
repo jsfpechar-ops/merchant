@@ -516,7 +516,21 @@ async fn close_due_days_prices_per_sponsor_currency_and_skips_idle_and_conflicti
     let ledger = list_ledger_entries(&pool, tenant, shop_id)
         .await
         .expect("list ledger");
-    assert_eq!(ledger.len(), 2, "one charge for CZK sponsor, one for EUR");
+    let mut charges: Vec<(Option<i64>, i64)> = ledger
+        .iter()
+        .map(|entry| (entry.campaign_id, entry.amount_minor))
+        .collect();
+    charges.sort_unstable();
+    let mut expected = vec![
+        (Some(cpc_czk), 900),
+        (Some(cpm_czk), 1_000),
+        (Some(cpc_eur), 900),
+    ];
+    expected.sort_unstable();
+    assert_eq!(
+        charges, expected,
+        "one charge per billed campaign: CZK 900 + 1,000 and EUR 900"
+    );
 
     // Re-running the close is idempotent and writes no duplicate charges.
     close_due_days_with(
@@ -532,7 +546,7 @@ async fn close_due_days_prices_per_sponsor_currency_and_skips_idle_and_conflicti
     let ledger_after = list_ledger_entries(&pool, tenant, shop_id)
         .await
         .expect("list ledger after rerun");
-    assert_eq!(ledger_after.len(), 2);
+    assert_eq!(ledger_after.len(), 3);
 }
 
 #[derive(Debug, clickhouse::Row, serde::Deserialize)]
@@ -838,13 +852,16 @@ async fn a_late_sivt_finding_credits_without_touching_the_frozen_snapshot() {
     assert_eq!(credits.len(), 1);
     assert_eq!(
         credits[0].reference_id,
-        sc_db::repos::billing::late_ivt_reference(
+        sc_db::repos::billing::campaign_late_ivt_reference(
             shop_id,
             sponsor_id,
+            campaign_id,
             billing_day,
             sc_workers::sivt::RULE_VERSION
         )
     );
+    assert_eq!(credits[0].campaign_id, Some(campaign_id));
+    assert_eq!(credits[0].billing_day, Some(billing_day));
     assert_eq!(credits[0].amount_minor, 450);
 
     let rerun = issue_late_ivt_credits_at(&pool, &ch, close_at, 3)
@@ -1210,4 +1227,356 @@ async fn a_legacy_frozen_sponsor_day_keeps_its_snapshot_and_has_no_campaign_deta
         .expect("list ledger");
     assert_eq!(ledger.len(), 1, "only the legacy charge exists");
     assert_eq!(ledger[0].amount_minor, 4_000);
+}
+
+#[derive(Debug, clickhouse::Row, serde::Deserialize)]
+struct LabelCandidate {
+    #[serde(with = "clickhouse::serde::uuid")]
+    event_id: Uuid,
+    #[serde(with = "clickhouse::serde::chrono::datetime64::millis")]
+    event_time: DateTime<Utc>,
+}
+
+/// Labels the first `limit` `event_type` events of one campaign as SIVT, so the next late-IVT pass
+/// sees them as findings that arrived after the day froze.
+async fn label_late_findings(
+    ch: &clickhouse::Client,
+    tenant: TenantId,
+    shop_id: i64,
+    campaign_id: i64,
+    event_type: &str,
+    limit: usize,
+) {
+    let candidates: Vec<LabelCandidate> = ch
+        .query(&format!(
+            "SELECT event_id, event_time FROM events FINAL \
+             WHERE tenant_id = ? AND shop_id = ? AND campaign_id = ? AND event_type = ? \
+             ORDER BY event_id LIMIT {limit}"
+        ))
+        .bind(u64::try_from(tenant.as_i64()).expect("tenant u64"))
+        .bind(u64::try_from(shop_id).expect("shop u64"))
+        .bind(u64::try_from(campaign_id).expect("campaign u64"))
+        .bind(event_type)
+        .fetch_all()
+        .await
+        .expect("read the candidate events");
+    assert_eq!(
+        candidates.len(),
+        limit,
+        "the fixture published enough events"
+    );
+
+    let findings: Vec<sc_analytics::traffic_quality::SivtFindingRow> = candidates
+        .into_iter()
+        .map(|candidate| sc_analytics::traffic_quality::SivtFindingRow {
+            event_id: candidate.event_id,
+            event_time: candidate.event_time,
+            sivt_reason: "fast_click".to_string(),
+        })
+        .collect();
+    sc_analytics::traffic_quality::insert_sivt_labels(
+        ch,
+        tenant,
+        shop_id,
+        &findings,
+        sc_workers::sivt::RULE_VERSION,
+    )
+    .await
+    .expect("label the late findings");
+}
+
+fn credits_of(
+    ledger: &[sc_db::repos::billing::LedgerRow],
+) -> Vec<&sc_db::repos::billing::LedgerRow> {
+    ledger
+        .iter()
+        .filter(|entry| entry.entry_type == "credit")
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn a_frozen_day_writes_one_charge_per_billed_campaign_that_sums_to_spend() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) = seeded_sponsor_campaigns(
+        &pool,
+        &[
+            ("cpm", 15_000, 10_000),
+            ("cpm", 15_000, 100_000),
+            ("cpc", 450, 0),
+        ],
+    )
+    .await;
+    let (capped, idle, cpc) = (campaigns[0], campaigns[1], campaigns[2]);
+
+    let day = billing_day_ago(5);
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        capped,
+        noon_on(day),
+        1_000,
+    )
+    .await;
+    publish_confirmed_clicks(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        cpc,
+        noon_on(day),
+        2,
+    )
+    .await;
+    close_due_days_with(&pool, &ch, close_instant_for(day), without_sivt_gate())
+        .await
+        .expect("billing close");
+
+    let snapshot = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("get snapshot")
+        .expect("the day closes");
+    assert_eq!(
+        snapshot.spend_minor, 10_900,
+        "10,000 capped plus 2 clicks at 450"
+    );
+
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    let charges: Vec<_> = ledger
+        .iter()
+        .filter(|entry| entry.entry_type == "charge")
+        .collect();
+    assert_eq!(charges.len(), 2, "the idle campaign writes no charge");
+    assert_eq!(
+        charges
+            .iter()
+            .map(|charge| charge.amount_minor)
+            .sum::<i64>(),
+        snapshot.spend_minor,
+        "the campaign charges reconcile to the frozen sponsor-day"
+    );
+    assert!(
+        charges.iter().all(|charge| charge.billing_day == Some(day)),
+        "every campaign charge carries its frozen billing day"
+    );
+
+    let capped_charge = charges
+        .iter()
+        .find(|charge| charge.campaign_id == Some(capped))
+        .expect("the capped campaign is charged");
+    assert_eq!(capped_charge.amount_minor, 10_000);
+    assert_eq!(
+        capped_charge.reference_id,
+        sc_db::repos::billing::campaign_usage_reference(shop_id, sponsor_id, capped, day)
+    );
+    let cpc_charge = charges
+        .iter()
+        .find(|charge| charge.campaign_id == Some(cpc))
+        .expect("the CPC campaign is charged");
+    assert_eq!(cpc_charge.amount_minor, 900);
+    assert!(
+        charges
+            .iter()
+            .all(|charge| charge.campaign_id != Some(idle)),
+        "a campaign with no delivery writes no zero-amount charge"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn a_late_sivt_credit_is_capped_at_its_own_campaigns_billed_gross() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) =
+        seeded_sponsor_campaigns(&pool, &[("cpm", 150_000, 10_000), ("cpm", 50_000, 0)]).await;
+    let (capped, sibling) = (campaigns[0], campaigns[1]);
+
+    let day = billing_day_ago(5);
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        capped,
+        noon_on(day),
+        100,
+    )
+    .await;
+    publish_valid_viewables(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        sibling,
+        noon_on(day),
+        100,
+    )
+    .await;
+    close_due_days_with(&pool, &ch, close_instant_for(day), without_sivt_gate())
+        .await
+        .expect("billing close");
+
+    let frozen = list_campaign_usage_snapshots_for_day(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("campaign rows");
+    assert_eq!(campaign_row(&frozen, capped).billed_gross_minor, 10_000);
+    assert_eq!(campaign_row(&frozen, sibling).billed_gross_minor, 5_000);
+
+    label_late_findings(&ch, tenant, shop_id, capped, "viewable", 100).await;
+    issue_late_ivt_credits_at(&pool, &ch, close_instant_for(day), 3)
+        .await
+        .expect("late-IVT credit pass");
+
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    let credits = credits_of(&ledger);
+    assert_eq!(credits.len(), 1);
+    assert_eq!(credits[0].campaign_id, Some(capped));
+    assert_eq!(credits[0].billing_day, Some(day));
+    assert_eq!(
+        credits[0].amount_minor, 10_000,
+        "100 late viewables are worth 15,000 raw, but A only billed 10,000"
+    );
+    assert_eq!(
+        credits[0].reference_id,
+        sc_db::repos::billing::campaign_late_ivt_reference(
+            shop_id,
+            sponsor_id,
+            capped,
+            day,
+            sc_workers::sivt::RULE_VERSION
+        )
+    );
+
+    let snapshot = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("get snapshot")
+        .expect("the day stays frozen");
+    assert_eq!(
+        snapshot.spend_minor, 15_000,
+        "the frozen day is never rewritten"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn a_late_campaign_credit_is_issued_exactly_once_under_retry() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) =
+        seeded_sponsor_campaigns(&pool, &[("cpc", 1_000, 0)]).await;
+    let campaign = campaigns[0];
+
+    let day = billing_day_ago(5);
+    publish_confirmed_clicks(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        campaign,
+        noon_on(day),
+        10,
+    )
+    .await;
+    close_due_days_with(&pool, &ch, close_instant_for(day), without_sivt_gate())
+        .await
+        .expect("billing close");
+    let frozen = get_usage_snapshot(&pool, tenant, shop_id, sponsor_id, day)
+        .await
+        .expect("get snapshot")
+        .expect("the day closes");
+    assert_eq!(frozen.spend_minor, 10_000, "10 clicks at 1,000");
+
+    label_late_findings(&ch, tenant, shop_id, campaign, "click", 2).await;
+    for pass in 0..2 {
+        issue_late_ivt_credits_at(&pool, &ch, close_instant_for(day), 3)
+            .await
+            .unwrap_or_else(|error| panic!("late-IVT pass {pass} failed: {error}"));
+    }
+
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    let credits = credits_of(&ledger);
+    assert_eq!(credits.len(), 1, "the retry never adds a second credit");
+    assert_eq!(
+        credits[0].amount_minor, 2_000,
+        "2 late clicks at 1,000 on a 10,000 charge"
+    );
+    assert_eq!(credits[0].campaign_id, Some(campaign));
+    assert_eq!(credits[0].billing_day, Some(day));
+}
+
+#[tokio::test]
+#[ignore = "requires live Postgres and ClickHouse with DATABASE_URL and CLICKHOUSE_URL set"]
+async fn a_legacy_sponsor_day_late_credit_is_capped_at_the_sponsor_spend() {
+    let pool = connect().await;
+    let ch = sc_analytics::ClickHouseConfig::from_env().client();
+    let (tenant, shop_id, sponsor_id, campaigns) =
+        seeded_sponsor_campaigns(&pool, &[("cpc", 450, 0)]).await;
+    let campaign = campaigns[0];
+
+    let day = billing_day_ago(5);
+    assert!(freeze_daily_usage_snapshot(
+        &pool,
+        tenant,
+        &CloseSponsorDayInput {
+            shop_id,
+            sponsor_id,
+            billing_day: day,
+            valid_renders: 0,
+            valid_viewables: 0,
+            confirmed_clicks: 2,
+            spend_minor: 300,
+            currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("freeze the legacy sponsor-day"));
+
+    publish_confirmed_clicks(
+        &ch,
+        tenant.as_i64(),
+        shop_id,
+        sponsor_id,
+        campaign,
+        noon_on(day),
+        2,
+    )
+    .await;
+    label_late_findings(&ch, tenant, shop_id, campaign, "click", 1).await;
+
+    issue_late_ivt_credits_at(&pool, &ch, close_instant_for(day), 3)
+        .await
+        .expect("late-IVT credit pass");
+
+    let ledger = list_ledger_entries(&pool, tenant, shop_id)
+        .await
+        .expect("list ledger");
+    let credits = credits_of(&ledger);
+    assert_eq!(credits.len(), 1);
+    assert_eq!(
+        credits[0].amount_minor, 300,
+        "one late click is worth 450 but the legacy day only billed 300"
+    );
+    assert_eq!(
+        credits[0].reference_id,
+        sc_db::repos::billing::late_ivt_reference(
+            shop_id,
+            sponsor_id,
+            day,
+            sc_workers::sivt::RULE_VERSION
+        )
+    );
+    assert_eq!(
+        credits[0].campaign_id, None,
+        "legacy credits stay sponsor-level"
+    );
+    assert_eq!(credits[0].billing_day, None);
 }
